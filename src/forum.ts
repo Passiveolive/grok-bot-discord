@@ -67,18 +67,69 @@ export function requireForumTagName(name: string): string {
 }
 
 /**
+ * Discord rejects changing `locked` on a thread that is already archived,
+ * unless the same request also unarchives it.
+ */
+export function lockChangeNeedsUnarchive(currentlyArchived: boolean, stayArchived: boolean, locked?: boolean): boolean {
+  return currentlyArchived && stayArchived && locked !== undefined;
+}
+
+/**
  * Unarchives a thread, runs the action, then restores the archived state.
  * Discord rejects some actions on archived threads (delete a message, set tags).
+ * If the action succeeds and re-archive fails, throws restoreError so the caller
+ * does not report a failed action (the message is already deleted, the tags are set).
  */
 export async function withRestoredArchive<T>(
   thread: { archived: boolean | null; setArchived: (archived: boolean) => Promise<unknown> },
   action: () => Promise<T>,
+  restoreError: string,
 ): Promise<T> {
   const wasArchived = Boolean(thread.archived);
   if (wasArchived) await thread.setArchived(false);
+  let result: T;
   try {
+    result = await action();
+  } catch (error) {
+    if (wasArchived) {
+      try {
+        await thread.setArchived(true);
+      } catch {
+        // Keep the action error. Grok Bot can archive again with set_thread_archived.
+      }
+    }
+    throw error;
+  }
+  if (wasArchived) {
+    try {
+      await thread.setArchived(true);
+    } catch {
+      throw new Refusal(restoreError);
+    }
+  }
+  return result;
+}
+
+/** Runs actions for one key one after the other, so they do not overwrite each other. */
+export async function withSerialized<T>(locks: Map<string, Promise<unknown>>, key: string, action: () => Promise<T>): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve();
+  let release: () => void = () => {};
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(
+    () => current,
+    () => current,
+  );
+  locks.set(key, tail);
+  try {
+    await previous.then(
+      () => undefined,
+      () => undefined,
+    );
     return await action();
   } finally {
-    if (wasArchived) await thread.setArchived(true);
+    release();
+    if (locks.get(key) === tail) locks.delete(key);
   }
 }

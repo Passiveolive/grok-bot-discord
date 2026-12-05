@@ -16,10 +16,12 @@ import {
   FORUM_ARCHIVED_MAX_PAGES,
   FORUM_ARCHIVED_PAGE,
   MAX_FORUM_AVAILABLE_TAGS,
+  lockChangeNeedsUnarchive,
   requireForumTagName,
   resolveForumTags,
   selectForumPage,
   withRestoredArchive,
+  withSerialized,
 } from "../forum";
 import { splitMessage } from "../split";
 
@@ -46,8 +48,15 @@ const unknownMessage = (id: string) => `There is no message with the ID "${id}" 
 const unknownForum = (id: string) => `There is no forum with the ID "${id}". Use list_channels to find a forum.`;
 const unknownChannel = (id: string) => `There is no channel with the ID "${id}". Use list_channels to find the id.`;
 
+const MESSAGE_ARCHIVE_RESTORE_FAILED =
+  "The message was deleted, but the Bridge user could not archive the thread again. Use set_thread_archived. This needs the Manage Threads permission.";
+const TAGS_ARCHIVE_RESTORE_FAILED =
+  "The tags were set, but the Bridge user could not archive the thread again. Use set_thread_archived. This needs the Manage Threads permission.";
+
 /** Does the actions of the Discord tools with discord.js, as the Bridge user. */
 export function createDiscordGateway(client: Client<true>): DiscordGateway {
+  const forumTagLocks = new Map<string, Promise<unknown>>();
+
   async function fetchChannel(channelId: string) {
     try {
       const channel = await client.channels.fetch(channelId);
@@ -100,14 +109,26 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
     if (!perms?.has(bit)) throw new Refusal(message);
   }
 
-  async function runOnThread<T>(thread: ThreadChannel, action: () => Promise<T>): Promise<T> {
-    if (thread.archived) return withRestoredArchive(thread, action);
+  async function runOnThread<T>(thread: ThreadChannel, action: () => Promise<T>, restoreError: string): Promise<T> {
+    const restore = (archived: boolean | null) =>
+      withRestoredArchive(
+        { archived, setArchived: (value) => thread.setArchived(value) },
+        action,
+        restoreError,
+      );
     try {
+      if (thread.archived) {
+        requirePermission(thread, PermissionFlagsBits.ManageThreads, MISSING_MANAGE_THREADS);
+        return await restore(true);
+      }
       return await action();
     } catch (error) {
+      if (error instanceof Refusal) throw error;
       if (discordErrorCode(error) === INVALID_ON_ARCHIVED_THREAD) {
-        return withRestoredArchive({ archived: true, setArchived: (archived) => thread.setArchived(archived) }, action);
+        requirePermission(thread, PermissionFlagsBits.ManageThreads, MISSING_MANAGE_THREADS);
+        return restore(true);
       }
+      if (isMissingPermissions(error)) throw new Refusal(MISSING_MANAGE_THREADS);
       throw error;
     }
   }
@@ -209,7 +230,7 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
         }
       };
       try {
-        if (channel.isThread()) await runOnThread(channel, remove);
+        if (channel.isThread()) await runOnThread(channel, remove, MESSAGE_ARCHIVE_RESTORE_FAILED);
         else await remove();
       } catch (error) {
         if (error instanceof Refusal) throw error;
@@ -238,10 +259,28 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
     async setThreadArchived(threadId, archived, locked) {
       const thread = await fetchThread(threadId);
       requirePermission(thread, PermissionFlagsBits.ManageThreads, MISSING_MANAGE_THREADS);
+      const edit = async (body: { archived: boolean; locked?: boolean }) => {
+        try {
+          await thread.edit(body);
+        } catch (error) {
+          if (isMissingPermissions(error)) throw new Refusal(MISSING_MANAGE_THREADS);
+          throw error;
+        }
+      };
+      const body = { archived, ...(locked !== undefined ? { locked } : {}) };
+      if (lockChangeNeedsUnarchive(Boolean(thread.archived), archived, locked)) {
+        await edit({ archived: false, locked: locked! });
+        await edit({ archived: true });
+        return;
+      }
       try {
-        await thread.edit({ archived, ...(locked !== undefined ? { locked } : {}) });
+        await edit(body);
       } catch (error) {
-        if (isMissingPermissions(error)) throw new Refusal(MISSING_MANAGE_THREADS);
+        if (discordErrorCode(error) === INVALID_ON_ARCHIVED_THREAD && locked !== undefined && archived) {
+          await edit({ archived: false, locked });
+          await edit({ archived: true });
+          return;
+        }
         throw error;
       }
     },
@@ -267,39 +306,41 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
           throw error;
         }
       };
-      await runOnThread(thread, apply);
+      await runOnThread(thread, apply, TAGS_ARCHIVE_RESTORE_FAILED);
       return ids.map((id) => toForumTag(parent.availableTags.find((tag) => tag.id === id)!));
     },
 
     async createForumTag(channelId, name, emoji) {
-      const forum = await fetchForum(channelId);
-      requirePermission(forum, PermissionFlagsBits.ManageChannels, MISSING_MANAGE_CHANNELS);
       const tagName = requireForumTagName(name);
-      if (forum.availableTags.some((tag) => tag.name.toLowerCase() === tagName.toLowerCase())) {
-        throw new Refusal(`The forum already has a tag named "${tagName}".`);
-      }
-      if (forum.availableTags.length >= MAX_FORUM_AVAILABLE_TAGS) {
-        throw new Refusal(`A forum can have a maximum of ${MAX_FORUM_AVAILABLE_TAGS} tags.`);
-      }
       const emojiData = emoji?.trim() ? forumTagEmoji(emoji.trim()) : undefined;
-      let updated;
-      try {
-        updated = await forum.setAvailableTags([
-          ...forum.availableTags.map((tag) => ({
-            id: tag.id,
-            name: tag.name,
-            moderated: tag.moderated,
-            emoji: tag.emoji,
-          })),
-          { name: tagName, ...(emojiData ? { emoji: emojiData } : {}) },
-        ]);
-      } catch (error) {
-        if (isMissingPermissions(error)) throw new Refusal(MISSING_MANAGE_CHANNELS);
-        throw error;
-      }
-      const created = updated.availableTags.find((tag) => tag.name === tagName);
-      if (!created) throw new Error("Discord did not return the new forum tag.");
-      return toForumTag(created);
+      return withSerialized(forumTagLocks, channelId, async () => {
+        const forum = await fetchForum(channelId);
+        requirePermission(forum, PermissionFlagsBits.ManageChannels, MISSING_MANAGE_CHANNELS);
+        if (forum.availableTags.some((tag) => tag.name.toLowerCase() === tagName.toLowerCase())) {
+          throw new Refusal(`The forum already has a tag named "${tagName}".`);
+        }
+        if (forum.availableTags.length >= MAX_FORUM_AVAILABLE_TAGS) {
+          throw new Refusal(`A forum can have a maximum of ${MAX_FORUM_AVAILABLE_TAGS} tags.`);
+        }
+        let updated;
+        try {
+          updated = await forum.setAvailableTags([
+            ...forum.availableTags.map((tag) => ({
+              id: tag.id,
+              name: tag.name,
+              moderated: tag.moderated,
+              emoji: tag.emoji,
+            })),
+            { name: tagName, ...(emojiData ? { emoji: emojiData } : {}) },
+          ]);
+        } catch (error) {
+          if (isMissingPermissions(error)) throw new Refusal(MISSING_MANAGE_CHANNELS);
+          throw error;
+        }
+        const created = updated.availableTags.find((tag) => tag.name === tagName);
+        if (!created) throw new Error("Discord did not return the new forum tag.");
+        return toForumTag(created);
+      });
     },
 
     async listChannels() {

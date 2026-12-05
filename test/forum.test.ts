@@ -2,10 +2,12 @@ import { expect, test } from "bun:test";
 import { Refusal } from "../src/application/bridge";
 import {
   MAX_FORUM_APPLIED_TAGS,
+  lockChangeNeedsUnarchive,
   requireForumTagName,
   resolveForumTags,
   selectForumPage,
   withRestoredArchive,
+  withSerialized,
 } from "../src/forum";
 
 const threads = ["10", "20", "30", "40", "50"].map((id) => ({ id }));
@@ -74,7 +76,7 @@ test("unarchives a thread, does the action, then archives it again", async () =>
   const result = await withRestoredArchive(thread, async () => {
     events.push("action");
     return 42;
-  });
+  }, "restore failed");
 
   expect(result).toBe(42);
   expect(events).toEqual(["unarchive", "action", "archive"]);
@@ -90,10 +92,14 @@ test("archives the thread again when the action fails", async () => {
   };
 
   await expect(
-    withRestoredArchive(thread, async () => {
-      events.push("action");
-      throw new Error("nope");
-    }),
+    withRestoredArchive(
+      thread,
+      async () => {
+        events.push("action");
+        throw new Error("nope");
+      },
+      "restore failed",
+    ),
   ).rejects.toThrow("nope");
   expect(events).toEqual(["unarchive", "action", "archive"]);
 });
@@ -106,5 +112,62 @@ test("does not change archive when the thread is active", async () => {
     },
   };
 
-  await expect(withRestoredArchive(thread, async () => "ok")).resolves.toBe("ok");
+  await expect(withRestoredArchive(thread, async () => "ok", "restore failed")).resolves.toBe("ok");
+});
+
+test("if the action succeeds and re-archive fails, reports the restore error, not a failed action", async () => {
+  const thread = {
+    archived: true,
+    async setArchived(archived: boolean) {
+      if (archived) throw new Error("no permission");
+    },
+  };
+
+  await expect(withRestoredArchive(thread, async () => 1, "restore failed")).rejects.toThrow(Refusal);
+  await expect(withRestoredArchive(thread, async () => 1, "restore failed")).rejects.toThrow("restore failed");
+});
+
+test("if the action fails and re-archive fails, keeps the action error", async () => {
+  const thread = {
+    archived: true,
+    async setArchived(archived: boolean) {
+      if (archived) throw new Error("no permission");
+    },
+  };
+
+  await expect(
+    withRestoredArchive(
+      thread,
+      async () => {
+        throw new Error("delete failed");
+      },
+      "restore failed",
+    ),
+  ).rejects.toThrow("delete failed");
+});
+
+test("changing locked on an archived thread that stays archived needs an unarchive first", () => {
+  expect(lockChangeNeedsUnarchive(true, true, true)).toBe(true);
+  expect(lockChangeNeedsUnarchive(true, true, false)).toBe(true);
+  expect(lockChangeNeedsUnarchive(true, false, true)).toBe(false);
+  expect(lockChangeNeedsUnarchive(false, true, true)).toBe(false);
+  expect(lockChangeNeedsUnarchive(true, true)).toBe(false);
+});
+
+test("serialized actions for one key run one after the other", async () => {
+  const locks = new Map<string, Promise<unknown>>();
+  let concurrent = 0;
+  let max = 0;
+  await Promise.all(
+    [1, 2, 3].map(() =>
+      withSerialized(locks, "forum", async () => {
+        concurrent += 1;
+        max = Math.max(max, concurrent);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        concurrent -= 1;
+      }),
+    ),
+  );
+  expect(max).toBe(1);
+  expect(locks.size).toBe(0);
 });
