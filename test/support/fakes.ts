@@ -10,8 +10,10 @@ export class FakeDiscord implements DiscordGateway {
     replyTo?: string;
     mentions?: string[];
     files?: Array<{ name: string; text: string }>;
+    startThread?: string;
   }> = [];
   reactions: Array<{ channelId: string; messageId: string; emoji: string }> = [];
+  deleted: Array<{ channelId: string; messageId: string }> = [];
   history = new Map<string, DiscordMessage[]>();
   channels: ChannelSummary[] = [];
   /** The messages that each message replies to, oldest first. */
@@ -26,8 +28,11 @@ export class FakeDiscord implements DiscordGateway {
       ...(options?.replyTo ? { replyTo: options.replyTo } : {}),
       ...(options?.mentionUserIds?.length ? { mentions: options.mentionUserIds } : {}),
       ...(options?.files?.length ? { files: options.files.map((f) => ({ name: f.name, text: new TextDecoder().decode(f.data) })) } : {}),
+      ...(options?.startThread ? { startThread: options.startThread } : {}),
     });
-    return { messageIds: [String(this.#nextId++)] };
+    const messageIds = [String(this.#nextId++)];
+    const threadId = options?.startThread ? String(this.#nextId++) : undefined;
+    return { messageIds, ...(threadId ? { threadId } : {}) };
   }
 
   async readMessages(channelId: string, options: { limit: number; before?: string }) {
@@ -43,6 +48,10 @@ export class FakeDiscord implements DiscordGateway {
 
   async addReaction(channelId: string, messageId: string, emoji: string) {
     this.reactions.push({ channelId, messageId, emoji });
+  }
+
+  async deleteMessage(channelId: string, messageId: string) {
+    this.deleted.push({ channelId, messageId });
   }
 
   async listChannels() {

@@ -1,14 +1,16 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { Client, Events, GatewayIntentBits, Partials, type Message } from "discord.js";
-import { createDiscordGateway } from "./adapters/discord-gateway";
+import { createDiscordGateway, messageText } from "./adapters/discord-gateway";
 import { startMcpServer } from "./adapters/mcp-server";
 import { createDecisionsRouter } from "./adapters/decisions-router";
 import { createRoutineWebhook } from "./adapters/routine-webhook";
 import { openTaskStore } from "./adapters/sqlite-task-store";
 import { createBridge, type Bridge } from "./application/bridge";
 import { createBridges, type Bridges } from "./application/bridges";
-import { loadConfig, type BridgeConfig, type Config } from "./config";
+import { loadConfig, type BridgeConfig, type Config, type ListenAllConfig } from "./config";
+import type { OriginMessage } from "./domain/task";
+import { shouldListenTo, type ChannelRef } from "./listen";
 import { extractPrompt } from "./trigger";
 
 let config: Config;
@@ -42,11 +44,8 @@ async function routeIfUnaddressed(message: Message): Promise<void> {
   try {
     await bridges.routeMessage(
       {
-        messageId: message.id,
-        channelId: message.channelId,
-        channelName: message.channel.name,
-        guildId: message.guildId,
-        requester: { id: message.author.id, name: message.member?.displayName ?? message.author.displayName },
+        ...originOf(message),
+        requester: requesterOf(message),
         text: message.content,
       },
       router,
@@ -108,18 +107,47 @@ async function startBridge(settings: BridgeConfig): Promise<{ name: string; brid
     );
   }
 
+  const listen = listenAllOf(settings);
+
   client.on(Events.MessageCreate, async (message) => {
+    const mentionsBot = message.mentions.users.has(ready.user.id);
+    const mentionsBridgeBot = [...botNames.keys()].some((id) => message.mentions.users.has(id));
     const text = extractPrompt(
       {
         content: message.content,
         authorIsBot: message.author.bot,
         authorIsColleague: message.author.id !== ready.user.id && botNames.has(message.author.id),
         isDM: !message.inGuild(),
-        mentionsBot: message.mentions.users.has(ready.user.id),
+        mentionsBot,
       },
       ready.user.id,
     );
     if (text === null) {
+      if (
+        listen &&
+        shouldListenTo({
+          authorIsBot: message.author.bot,
+          isSystem: message.system,
+          isDM: !message.inGuild(),
+          mentionsBot,
+          mentionsBridgeBot,
+          channel: channelRefOf(message),
+          text: messageText(message),
+          listen,
+        })
+      ) {
+        try {
+          await bridge.giveTask({
+            ...originOf(message),
+            requester: requesterOf(message),
+            text: messageText(message),
+            listened: true,
+          });
+        } catch (error) {
+          console.error(`${label}The Bridge could not process a message:`, error);
+        }
+        return;
+      }
       await routeIfUnaddressed(message);
       return;
     }
@@ -131,11 +159,8 @@ async function startBridge(settings: BridgeConfig): Promise<{ name: string; brid
         await bridges.giveTaskFromBot(
           settings.name,
           {
-            messageId: message.id,
-            channelId: message.channelId,
-            channelName: message.inGuild() ? message.channel.name : "direct message",
-            ...(message.guildId ? { guildId: message.guildId } : {}),
-            requester: { id: message.author.id, name: message.member?.displayName ?? message.author.displayName, isBot: true },
+            ...originOf(message),
+            requester: { ...requesterOf(message), isBot: true },
             text,
           },
           message.reference?.messageId,
@@ -147,11 +172,8 @@ async function startBridge(settings: BridgeConfig): Promise<{ name: string; brid
         return;
       }
       await bridge.giveTask({
-        messageId: message.id,
-        channelId: message.channelId,
-        channelName: message.inGuild() ? message.channel.name : "direct message",
-        ...(message.guildId ? { guildId: message.guildId } : {}),
-        requester: { id: message.author.id, name: message.member?.displayName ?? message.author.displayName },
+        ...originOf(message),
+        requester: requesterOf(message),
         text,
       });
     } catch (error) {
@@ -186,6 +208,12 @@ if (config.router) {
   const where = config.router.channels === "all" ? "all channels" : `these channels: ${config.router.channels.join(", ")}`;
   console.log(`The router sends messages that mention no bot to the bots that they concern, in ${where}.`);
 }
+for (const startedBridge of started) {
+  const listen = listenAllOf(config.bridges.find((b) => b.name === startedBridge.name) ?? { name: startedBridge.name, discordToken: "" });
+  if (!listen) continue;
+  const label = config.bridges.length > 1 ? `[${startedBridge.name}] ` : "";
+  console.log(`${label}${describeListenAll(listen)}`);
+}
 if (started.length > 1) console.log(`Grok Bot can act as these bots: ${started.map((s) => s.name).join(", ")}.`);
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
@@ -195,4 +223,63 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
     await Promise.all(started.map((s) => s.client.destroy()));
     process.exit(0);
   });
+}
+
+function listenAllOf(settings: BridgeConfig): ListenAllConfig | undefined {
+  return settings.listenAll === false ? undefined : settings.listenAll;
+}
+
+function describeListenAll(listen: ListenAllConfig): string {
+  const where = listen.channels === "all" ? "all channels and threads the bot can see" : `these channels: ${listen.channels.join(", ")}`;
+  const deny = listen.deny.length > 0 ? ` It skips these channels: ${listen.deny.join(", ")}.` : "";
+  const filters = [
+    listen.minChars > 0 ? `messages shorter than ${listen.minChars} characters` : "",
+    listen.skipEmojiOnly ? "messages that are only emoji" : "",
+  ].filter(Boolean);
+  const filter = filters.length > 0 ? ` It also skips ${filters.join(" and ")}.` : "";
+  return `Listen-all sends every new human message, not only mentions and DMs, in ${where}.${deny}${filter}`;
+}
+
+function requesterOf(message: Message): { id: string; name: string } {
+  return { id: message.author.id, name: message.member?.displayName ?? message.author.displayName };
+}
+
+function originOf(message: Message): OriginMessage {
+  const channel = message.channel;
+  const isThread = channel.isThread();
+  const channelName = message.inGuild() && "name" in channel && channel.name ? channel.name : "direct message";
+  const origin: OriginMessage = {
+    messageId: message.id,
+    channelId: message.channelId,
+    channelName,
+    ...(message.guildId ? { guildId: message.guildId } : {}),
+  };
+  if (isThread) {
+    origin.isThread = true;
+    origin.threadName = channel.name;
+    if (channel.parentId) origin.parentChannelId = channel.parentId;
+    if (channel.parent?.name) origin.parentChannelName = channel.parent.name;
+  }
+  const replyToId = message.reference?.messageId;
+  if (replyToId) {
+    origin.replyToId = replyToId;
+    const replied = message.mentions.repliedUser;
+    if (replied) {
+      origin.replyToAuthorId = replied.id;
+      origin.replyToAuthorName = replied.displayName;
+    }
+  }
+  return origin;
+}
+
+function channelRefOf(message: Message): ChannelRef {
+  const channel = message.channel;
+  const isThread = channel.isThread();
+  return {
+    id: message.channelId,
+    name: "name" in channel && channel.name ? channel.name : message.channelId,
+    isThread,
+    ...(isThread && channel.parentId ? { parentId: channel.parentId } : {}),
+    ...(isThread && channel.parent?.name ? { parentName: channel.parent.name } : {}),
+  };
 }

@@ -6,12 +6,24 @@ export interface DiscordMessage {
   authorName: string;
   text: string;
   sentAt: Date;
+  /** True when the author is a bot. */
+  isBot?: boolean;
+  /** The message this one replies to. */
+  replyToId?: string;
+  /** Set when the message is in a thread, or when the item is a forum post. */
+  threadId?: string;
+  threadName?: string;
 }
+
+export type ChannelKind = "text" | "announcement" | "forum" | "media" | "thread";
 
 export interface ChannelSummary {
   id: string;
   name: string;
   guildName: string;
+  type?: ChannelKind;
+  parentId?: string;
+  parentName?: string;
 }
 
 /** A file that Grok Bot attaches to a message. */
@@ -25,15 +37,23 @@ export interface SendOptions {
   /** The users that get a ping. The Bridge does not let other mentions in the text ping. */
   mentionUserIds?: string[];
   files?: Attachment[];
+  /** Create a public thread with this name. If replyTo is set, the thread starts from that message. */
+  startThread?: string;
+}
+
+export interface SendResult {
+  messageIds: string[];
+  threadId?: string;
 }
 
 /** The actions that the Bridge does in Discord. */
 export interface DiscordGateway {
-  sendMessage(channelId: string, text: string, options?: SendOptions): Promise<{ messageIds: string[] }>;
+  sendMessage(channelId: string, text: string, options?: SendOptions): Promise<SendResult>;
   readMessages(channelId: string, options: { limit: number; before?: string }): Promise<DiscordMessage[]>;
   /** The messages that a message replies to, one after the other, oldest first. Not the message itself. */
   readReplyChain(channelId: string, messageId: string, limit: number): Promise<DiscordMessage[]>;
   addReaction(channelId: string, messageId: string, emoji: string): Promise<void>;
+  deleteMessage(channelId: string, messageId: string): Promise<void>;
   listChannels(): Promise<ChannelSummary[]>;
 }
 

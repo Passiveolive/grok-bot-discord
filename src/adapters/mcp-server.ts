@@ -75,12 +75,13 @@ function toAttachments(files: FileInput[] | undefined): Attachment[] | undefined
   });
 }
 
-function sentReport({ messageIds }: { messageIds: string[] }): string {
-  return `Sent. Message IDs: ${messageIds.join(", ")}`;
+function sentReport({ messageIds, threadId }: { messageIds: string[]; threadId?: string }): string {
+  const sent = `Sent. Message IDs: ${messageIds.join(", ")}`;
+  return threadId ? `${sent} Thread ID: ${threadId}` : sent;
 }
 
 function createDiscordTools(bridges: Bridges): McpServer {
-  const mcp = new McpServer({ name: "discord-bridge", version: "0.3.0" });
+  const mcp = new McpServer({ name: "discord-bridge", version: "0.4.0" });
   const several = bridges.names.length > 1;
   const bot = z
     .string()
@@ -110,36 +111,44 @@ function createDiscordTools(bridges: Bridges): McpServer {
         ? `The names of different bots to mention: ${bridges.names.join(", ")}. You can also write "@name" in the text, for example "@${bridges.names[0]}". A mentioned bot receives your message as a task. A reply to a message of a bot also gives that bot a task. To end a conversation with a bot, do not answer, or add a reaction. Bots can give each other a maximum of ${bridges.maxBotSteps} tasks in one conversation. A message that is not a reply starts a new conversation. You cannot mention persons or roles.`
         : "Not used. There is only one bot.",
     );
+  const startThread = z
+    .string()
+    .optional()
+    .describe(
+      "If set, create a public thread with this name. If reply_to is set, the thread starts from that message and this text is posted in the thread. If not, the thread starts from the new message. You cannot start a thread inside a thread.",
+    );
   mcp.registerTool(
     "answer_task",
     {
       description:
-        "Post your Answer to a Discord task. The Requester sees it as a reply to their message. Use the task_id from the task that the routine received. The Bridge divides long text into more than one message.",
+        "Post your Answer to a Discord task. The Requester sees it as a reply to their message. Use the task_id from the task that the routine received. The Bridge divides long text into more than one message. Set start_thread to answer in a new public thread from the origin message.",
       inputSchema: {
         task_id: z.string().describe("The task_id from the task."),
         text: z.string().describe("The Answer. You can use Discord Markdown. It can be empty if you attach files."),
         mention,
         files,
+        start_thread: startThread,
       },
     },
-    ({ task_id, text, mention: names, files: input }) =>
-      run(async () => sentReport(await bridges.answerTask(task_id, text, names, toAttachments(input)))),
+    ({ task_id, text, mention: names, files: input, start_thread }) =>
+      run(async () => sentReport(await bridges.answerTask(task_id, text, names, toAttachments(input), start_thread))),
   );
   mcp.registerTool(
     "send_message",
     {
       description:
-        "Send a message to a Discord channel. To answer a task, use answer_task. Set reply_to to make the message a reply to a different message.",
+        "Send a message to a Discord channel or thread. To answer a task, use answer_task. Set reply_to to make the message a reply to a different message. Set start_thread to create a public thread. A thread id works as channel_id.",
       inputSchema: {
         bot,
-        channel_id: z.string().describe("The ID of the channel. Use list_channels to find it."),
+        channel_id: z.string().describe("The ID of the channel or thread. Use list_channels to find it."),
         text: z.string().describe("The message. You can use Discord Markdown."),
         reply_to: z.string().optional().describe("The ID of a message to reply to."),
         mention,
         files,
+        start_thread: startThread,
       },
     },
-    ({ bot: name, channel_id, text, reply_to, mention: names, files: input }) =>
+    ({ bot: name, channel_id, text, reply_to, mention: names, files: input, start_thread }) =>
       run(async () => {
         const attachments = toAttachments(input);
         return sentReport(
@@ -147,6 +156,7 @@ function createDiscordTools(bridges: Bridges): McpServer {
             ...(reply_to ? { replyTo: reply_to } : {}),
             ...(names ? { mention: names } : {}),
             ...(attachments ? { files: attachments } : {}),
+            ...(start_thread ? { startThread: start_thread } : {}),
           }),
         );
       }),
@@ -155,12 +165,15 @@ function createDiscordTools(bridges: Bridges): McpServer {
     "read_messages",
     {
       description:
-        "Read the last messages of a Discord channel, oldest first. Use this tool to read the conversation before a task message.",
+        "Read recent messages of a Discord channel or thread, oldest first. Discord returns a maximum of 100 messages per call. If you receive as many messages as the limit, call again with before set to the id of the oldest message to read the next older page. On a forum channel, this returns recent posts (threads): each item's id is the thread id. Use that id as channel_id to read the discussion in the post, or as before to read older posts.",
       inputSchema: {
         bot,
-        channel_id: z.string().describe("The ID of the channel."),
+        channel_id: z.string().describe("The ID of the channel, thread, or forum."),
         limit: z.number().int().optional().describe("The number of messages, from 1 to 100. The default is 20."),
-        before: z.string().optional().describe("Read only the messages before the message with this ID."),
+        before: z
+          .string()
+          .optional()
+          .describe("Read only the messages (or forum posts) older than this ID. Use the oldest id from the previous page."),
       },
     },
     ({ bot: name, channel_id, limit, before }) =>
@@ -172,6 +185,10 @@ function createDiscordTools(bridges: Bridges): McpServer {
             author: { id: m.authorId, name: m.authorName },
             text: m.text,
             sent_at: m.sentAt.toISOString(),
+            ...(m.isBot ? { is_bot: true } : {}),
+            ...(m.replyToId ? { reply_to_id: m.replyToId } : {}),
+            ...(m.threadId ? { thread_id: m.threadId } : {}),
+            ...(m.threadName ? { thread_name: m.threadName } : {}),
           })),
         );
       }),
@@ -194,12 +211,40 @@ function createDiscordTools(bridges: Bridges): McpServer {
       }),
   );
   mcp.registerTool(
+    "delete_message",
+    {
+      description:
+        "Delete a Discord message. Deleting another member's message needs the Manage Messages permission. The bot can delete its own messages without that permission.",
+      inputSchema: {
+        bot,
+        channel_id: z.string().describe("The ID of the channel or thread that has the message."),
+        message_id: z.string().describe("The ID of the message to delete."),
+      },
+    },
+    ({ bot: name, channel_id, message_id }) =>
+      run(async () => {
+        await bridges.deleteMessage(name, channel_id, message_id);
+        return "Deleted.";
+      }),
+  );
+  mcp.registerTool(
     "list_channels",
-    { description: "List the Discord text channels where you can read and send messages, and the bots that can see each channel." },
+    {
+      description:
+        "List the Discord text channels, announcement channels, forums, and active threads where you can read and send messages, and the bots that can see each channel. To read older forum posts, use read_messages on the forum channel_id.",
+    },
     () =>
       run(async () =>
         JSON.stringify(
-          (await bridges.listChannels()).map((c) => ({ id: c.id, name: c.name, server: c.guildName, bots: c.bots })),
+          (await bridges.listChannels()).map((c) => ({
+            id: c.id,
+            name: c.name,
+            server: c.guildName,
+            bots: c.bots,
+            ...(c.type ? { type: c.type } : {}),
+            ...(c.parentId ? { parent_id: c.parentId } : {}),
+            ...(c.parentName ? { parent_name: c.parentName } : {}),
+          })),
         ),
       ),
   );

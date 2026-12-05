@@ -100,6 +100,90 @@ describe("router", () => {
   });
 });
 
+describe("listen-all", () => {
+  test("is off when LISTEN_ALL_MESSAGES is not set, so the Bridge keeps the upstream behaviour", () => {
+    expect(loadConfig(required).listenAll).toBeUndefined();
+    expect(loadConfig(required).bridges[0]!.listenAll).toBeUndefined();
+  });
+
+  test("listens to all channels when LISTEN_ALL_MESSAGES is true", () => {
+    expect(loadConfig({ ...required, LISTEN_ALL_MESSAGES: "true" }).listenAll).toEqual({
+      channels: "all",
+      deny: [],
+      minChars: 0,
+      skipEmojiOnly: false,
+    });
+  });
+
+  test("uses the allowlist, the denylist, and the pre-filter", () => {
+    expect(
+      loadConfig({
+        ...required,
+        LISTEN_ALL_MESSAGES: "yes",
+        LISTEN_CHANNELS: " support, 123 ,help ",
+        LISTEN_DENY_CHANNELS: "offtopic, c9",
+        LISTEN_MIN_CHARS: "12",
+        LISTEN_SKIP_EMOJI_ONLY: "true",
+      }).listenAll,
+    ).toEqual({
+      channels: ["support", "123", "help"],
+      deny: ["offtopic", "c9"],
+      minChars: 12,
+      skipEmojiOnly: true,
+    });
+  });
+
+  test("LISTEN_CHANNELS=* means all channels", () => {
+    expect(loadConfig({ ...required, LISTEN_ALL_MESSAGES: "1", LISTEN_CHANNELS: "*" }).listenAll?.channels).toBe("all");
+  });
+
+  test("copies listen-all onto the one Bridge from .env", () => {
+    expect(loadConfig({ ...required, LISTEN_ALL_MESSAGES: "true" }).bridges[0]!.listenAll).toEqual({
+      channels: "all",
+      deny: [],
+      minChars: 0,
+      skipEmojiOnly: false,
+    });
+  });
+
+  test("gives an error when the pre-filter settings are set but listen-all is off", () => {
+    expect(() => loadConfig({ ...required, LISTEN_CHANNELS: "support" })).toThrow(
+      "LISTEN_ALL_MESSAGES is not set. Set it to true, or remove LISTEN_CHANNELS.",
+    );
+    expect(() => loadConfig({ ...required, LISTEN_ALL_MESSAGES: "false", LISTEN_MIN_CHARS: "8" })).toThrow(
+      "LISTEN_ALL_MESSAGES is false. Remove LISTEN_MIN_CHARS.",
+    );
+  });
+
+  test.each(["maybe", "2"])("gives an error for LISTEN_ALL_MESSAGES=%p", (value) => {
+    expect(() => loadConfig({ ...required, LISTEN_ALL_MESSAGES: value })).toThrow("LISTEN_ALL_MESSAGES must be true or false");
+  });
+
+  test.each(["-1", "1.5", "two"])("gives an error for LISTEN_MIN_CHARS=%p", (value) => {
+    expect(() => loadConfig({ ...required, LISTEN_ALL_MESSAGES: "true", LISTEN_MIN_CHARS: value })).toThrow("LISTEN_MIN_CHARS");
+  });
+
+  test("a Bridge in the file can turn listen-all off, or set its own channels", () => {
+    const MCP_TOKEN = "one-long-random-connector-token";
+    const pia = { DISCORD_TOKEN: "pia-discord-token" };
+    const ditte = {
+      DISCORD_TOKEN: "ditte-discord-token",
+      LISTEN_ALL_MESSAGES: true,
+      LISTEN_CHANNELS: "support",
+    };
+    const config = loadConfig({ BRIDGES_FILE: "bridges.json", MCP_TOKEN, LISTEN_ALL_MESSAGES: "true" }, () =>
+      JSON.stringify({ pia: { ...pia, LISTEN_ALL_MESSAGES: false }, ditte }),
+    );
+    expect(config.bridges.find((b) => b.name === "pia")!.listenAll).toBe(false);
+    expect(config.bridges.find((b) => b.name === "ditte")!.listenAll).toEqual({
+      channels: ["support"],
+      deny: [],
+      minChars: 0,
+      skipEmojiOnly: false,
+    });
+  });
+});
+
 describe("Bridges file", () => {
   const MCP_TOKEN = "one-long-random-connector-token";
   const pia = {

@@ -11,6 +11,15 @@ export interface OriginMessage {
   channelName: string;
   /** Not set for a direct message. */
   guildId?: string;
+  /** True when the origin is a thread or a forum post. */
+  isThread?: boolean;
+  threadName?: string;
+  parentChannelId?: string;
+  parentChannelName?: string;
+  /** The message this one replies to. */
+  replyToId?: string;
+  replyToAuthorId?: string;
+  replyToAuthorName?: string;
 }
 
 /** One piece of work that a member gives to Grok Bot. */
@@ -26,4 +35,6 @@ export interface Task {
   conversationId: string;
   /** True when the message did not mention the bot, and a router decided that it concerns the bot. */
   routed?: boolean;
+  /** True when listen-all forwarded a human message that did not mention the bot. */
+  listened?: boolean;
 }

@@ -9,6 +9,11 @@ export interface BridgeConfig {
   routine?: { url: string; key: string };
   /** What the bot does in the team. The other Grok Bots see it with each Task. */
   role?: string;
+  /**
+   * Listen-all for this bot. `false` turns it off even when the process has it on.
+   * Not set: this bot uses the process setting.
+   */
+  listenAll?: ListenAllConfig | false;
 }
 
 export interface Config {
@@ -24,6 +29,8 @@ export interface Config {
   maxBotConversationsPerHour: number;
   /** Not set when the router is off. */
   router?: RouterConfig;
+  /** Not set when listen-all is off. Each Bridge can turn it off or override it. */
+  listenAll?: ListenAllConfig;
 }
 
 /** The router sends messages that mention no bot to the bots that they concern. */
@@ -33,6 +40,18 @@ export interface RouterConfig {
   channels: string[] | "all";
   /** The minimum probability for a bot to receive a message. */
   threshold: number;
+}
+
+/** Forwards every new human message in matching channels, not only mentions and DMs. Off by default. */
+export interface ListenAllConfig {
+  /** The names or IDs of the channels to listen to, or "all". A thread matches its parent too. */
+  channels: string[] | "all";
+  /** The names or IDs of the channels to skip, even when they are in `channels`. */
+  deny: string[];
+  /** Skip messages with fewer than this many characters. 0 means this filter is off. */
+  minChars: number;
+  /** Skip messages that are only emoji (Unicode or Discord custom emoji) and whitespace. */
+  skipEmojiOnly: boolean;
 }
 
 type Settings = Record<string, unknown>;
@@ -95,8 +114,10 @@ export function loadConfig(
       }
     : undefined;
 
+  const listenAll = readListenAll(env);
+
   return {
-    bridges,
+    bridges: bridges.map((bridge) => withListenAll(bridge, listenAll || undefined)),
     mcpToken: value("MCP_TOKEN"),
     mcpPort,
     mcpHost: value("MCP_HOST") || "0.0.0.0",
@@ -104,7 +125,14 @@ export function loadConfig(
     maxBotSteps,
     maxBotConversationsPerHour,
     ...(router ? { router } : {}),
+    ...(listenAll ? { listenAll } : {}),
   };
+}
+
+/** `false` on a Bridge turns listen-all off for that bot. Otherwise the Bridge uses its own setting, or the process setting. */
+function withListenAll(bridge: BridgeConfig, processListen: ListenAllConfig | undefined): BridgeConfig {
+  if (bridge.listenAll === false || bridge.listenAll) return bridge;
+  return processListen ? { ...bridge, listenAll: processListen } : bridge;
 }
 
 function readBridgesFile(path: string, env: Settings, readFile: (path: string) => string): BridgeConfig[] {
@@ -143,10 +171,12 @@ function readBridgesFile(path: string, env: Settings, readFile: (path: string) =
         throw new Error("MCP_TOKEN is not a setting of a Bridge. Write one MCP_TOKEN in .env for all Bridges.");
       }
       const role = typeof settings.ROLE === "string" ? settings.ROLE.trim() : "";
+      const listenAll = readListenAll(settings);
       return {
         name,
         ...readBridge(settings, "These settings are necessary, but they are not set: {}."),
         ...(role ? { role } : {}),
+        ...(listenAll === false ? { listenAll: false as const } : listenAll ? { listenAll } : {}),
       };
     } catch (error) {
       throw new Error(`Bridge "${name}": ${error instanceof Error ? error.message : error}`);
@@ -185,6 +215,78 @@ function readBridge(settings: Settings, missingMessage?: string): Omit<BridgeCon
     discordToken: value("DISCORD_TOKEN"),
     ...(routineUrl ? { routine: { url: routineUrl, key: routineKey } } : {}),
   };
+}
+
+const LISTEN_EXTRA = ["LISTEN_CHANNELS", "LISTEN_DENY_CHANNELS", "LISTEN_MIN_CHARS", "LISTEN_SKIP_EMOJI_ONLY"] as const;
+
+/**
+ * Reads listen-all settings from .env or from one Bridge in the Bridges file.
+ * `false` means this Bridge must not listen, even when the process has listen-all on.
+ */
+function readListenAll(settings: Settings): ListenAllConfig | false | undefined {
+  const enabled = readBool(settings, "LISTEN_ALL_MESSAGES");
+  const extras = LISTEN_EXTRA.filter((name) => isSet(settings[name]));
+  if (enabled === false) {
+    if (extras.length > 0) throw new Error(`LISTEN_ALL_MESSAGES is false. Remove ${extras.join(", ")}.`);
+    return false;
+  }
+  if (enabled !== true) {
+    if (extras.length > 0) {
+      throw new Error(`LISTEN_ALL_MESSAGES is not set. Set it to true, or remove ${extras.join(", ")}.`);
+    }
+    return undefined;
+  }
+
+  const channelsRaw = readCsv(settings, "LISTEN_CHANNELS");
+  const denyRaw = readCsv(settings, "LISTEN_DENY_CHANNELS");
+  if (denyRaw === "all") throw new Error('LISTEN_DENY_CHANNELS must be a list of channel names or IDs, not "*".');
+  const skipEmojiOnly = readBool(settings, "LISTEN_SKIP_EMOJI_ONLY") ?? false;
+  const minChars = readNonNegInt(settings, "LISTEN_MIN_CHARS", 0);
+
+  return {
+    channels: channelsRaw ?? "all",
+    deny: denyRaw ?? [],
+    minChars,
+    skipEmojiOnly,
+  };
+}
+
+function readBool(settings: Settings, name: string): boolean | undefined {
+  const raw = settings[name];
+  if (typeof raw === "boolean") return raw;
+  if (typeof raw === "number") {
+    if (raw === 1) return true;
+    if (raw === 0) return false;
+    throw new Error(`${name} must be true or false. The current value is "${raw}".`);
+  }
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  const value = raw.trim().toLowerCase();
+  if (["1", "true", "yes", "on"].includes(value)) return true;
+  if (["0", "false", "no", "off"].includes(value)) return false;
+  throw new Error(`${name} must be true or false. The current value is "${raw}".`);
+}
+
+function readCsv(settings: Settings, name: string): string[] | "all" | undefined {
+  const raw = settings[name];
+  if (typeof raw !== "string" || !raw.trim()) return undefined;
+  const text = raw.trim();
+  if (text === "*") return "all";
+  return text.split(",").map((item) => item.trim()).filter(Boolean);
+}
+
+function readNonNegInt(settings: Settings, name: string, fallback: number): number {
+  const raw = settings[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = typeof raw === "number" ? raw : Number(typeof raw === "string" ? raw.trim() : Number.NaN);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(`${name} must be an integer, 0 or more. The current value is "${raw}".`);
+  }
+  return n;
+}
+
+function isSet(value: unknown): boolean {
+  if (typeof value === "boolean" || typeof value === "number") return true;
+  return typeof value === "string" && value.trim() !== "";
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

@@ -141,6 +141,45 @@ test("the Handoff contains the conversation before the task message, oldest firs
   });
 });
 
+test("a listened Task tells Grok Bot that it decides if it replies, and how to reply or start a thread", async () => {
+  const grokBot = fakeGrokBot();
+  const listened: Task = {
+    ...task,
+    listened: true,
+    origin: {
+      ...task.origin,
+      isThread: true,
+      threadName: "password-reset",
+      parentChannelId: "c-support",
+      parentChannelName: "support",
+      replyToId: "m0",
+      replyToAuthorId: "u2",
+      replyToAuthorName: "Bob",
+    },
+  };
+
+  await createRoutineWebhook({ url: grokBot.url, key: "k" }).handOff(listened, none);
+
+  const body = grokBot.received[0]!.body as {
+    listened: boolean;
+    how_to_answer: string;
+    channel: Record<string, unknown>;
+    reply_to: unknown;
+  };
+  expect(body.listened).toBe(true);
+  expect(body.channel).toEqual({
+    id: "c1",
+    name: "general",
+    is_thread: true,
+    thread_name: "password-reset",
+    parent_id: "c-support",
+    parent_name: "support",
+  });
+  expect(body.reply_to).toEqual({ id: "m0", author: { id: "u2", name: "Bob" } });
+  expect(body.how_to_answer).toContain("You receive every new human message in the channels you listen to.");
+  expect(body.how_to_answer).toContain("start_thread");
+});
+
 test("a routed Task tells Grok Bot that the message did not mention it, and that it acts only if the message concerns its role", async () => {
   const grokBot = fakeGrokBot();
 

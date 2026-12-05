@@ -1,5 +1,5 @@
 import type { OriginMessage, Requester, Task } from "../domain/task";
-import type { Attachment, DiscordGateway, Routine, SendOptions, TaskStore } from "./ports";
+import type { Attachment, DiscordGateway, Routine, SendOptions, SendResult, TaskStore } from "./ports";
 
 export interface BridgeDependencies {
   discord: DiscordGateway;
@@ -20,6 +20,8 @@ export interface Mention extends OriginMessage {
   conversationId?: string;
   /** True when a router decided that the message concerns the bot. Then the Grok Bot decides if it acts. */
   routed?: boolean;
+  /** True when listen-all forwarded the message. Then the Grok Bot decides if it acts. */
+  listened?: boolean;
 }
 
 /** The reaction that shows the Requester that Grok Bot received the Task. */
@@ -50,7 +52,7 @@ export function createBridge(deps: BridgeDependencies) {
   const log = deps.log ?? console.error;
 
   /** Puts the mentions that the text does not contain at the start of the text. Only these users get a ping. */
-  function send(channelId: string, text: string, options: SendOptions) {
+  function send(channelId: string, text: string, options: SendOptions): Promise<SendResult> {
     const files = options.files ?? [];
     requireContent(text, files);
     const ids = options.mentionUserIds ?? [];
@@ -60,13 +62,15 @@ export function createBridge(deps: BridgeDependencies) {
       ...(options.replyTo ? { replyTo: options.replyTo } : {}),
       ...(ids.length > 0 ? { mentionUserIds: ids } : {}),
       ...(files.length > 0 ? { files } : {}),
+      ...(options.startThread ? { startThread: options.startThread } : {}),
     });
   }
   return {
     async giveTask(mention: Mention): Promise<void> {
-      const { requester, text, botSteps = 0, conversationId, routed, ...origin } = mention;
+      const { requester, text, botSteps = 0, conversationId, routed, listened, ...origin } = mention;
+      const quiet = Boolean(routed || listened);
       if (!deps.routine) {
-        if (routed) return; // Nobody asked this bot. Thus, a warning is only noise.
+        if (quiet) return; // Nobody asked this bot. Thus, a warning is only noise.
         await deps.discord.sendMessage(origin.channelId, NO_ROUTINE, { replyTo: origin.messageId });
         return;
       }
@@ -80,6 +84,7 @@ export function createBridge(deps: BridgeDependencies) {
         botSteps,
         conversationId: conversationId ?? id,
         ...(routed ? { routed: true } : {}),
+        ...(listened ? { listened: true } : {}),
       };
       deps.tasks.save(task);
       let conversation: Awaited<ReturnType<DiscordGateway["readReplyChain"]>> = [];
@@ -92,11 +97,11 @@ export function createBridge(deps: BridgeDependencies) {
         await deps.routine.handOff(task, { conversation });
       } catch (error) {
         log(`The Handoff of task ${task.id} failed:`, error);
-        if (!routed) await deps.discord.sendMessage(origin.channelId, HANDOFF_FAILED, { replyTo: origin.messageId });
+        if (!quiet) await deps.discord.sendMessage(origin.channelId, HANDOFF_FAILED, { replyTo: origin.messageId });
         return;
       }
-      // For a routed message, the Grok Bot adds the reaction itself if it acts.
-      if (!routed) await deps.discord.addReaction(origin.channelId, origin.messageId, RECEIVED);
+      // For a routed or listened message, the Grok Bot adds the reaction itself if it acts.
+      if (!quiet) await deps.discord.addReaction(origin.channelId, origin.messageId, RECEIVED);
     },
 
     /** The Conversation of the Task that a message gave, or undefined if the message gave no Task. */
@@ -121,8 +126,8 @@ export function createBridge(deps: BridgeDependencies) {
     async answerTask(
       taskId: string,
       text: string,
-      options: { mentionUserIds?: string[]; files?: Attachment[] } = {},
-    ): Promise<{ messageIds: string[] }> {
+      options: { mentionUserIds?: string[]; files?: Attachment[]; startThread?: string } = {},
+    ): Promise<SendResult> {
       const task = deps.tasks.find(taskId);
       if (!task) throw new Refusal(`There is no task with the ID "${taskId}".`);
       return send(task.origin.channelId, text, { replyTo: task.origin.messageId, ...options });
@@ -139,6 +144,10 @@ export function createBridge(deps: BridgeDependencies) {
 
     async addReaction(channelId: string, messageId: string, emoji: string) {
       await deps.discord.addReaction(channelId, messageId, emoji);
+    },
+
+    async deleteMessage(channelId: string, messageId: string) {
+      await deps.discord.deleteMessage(channelId, messageId);
     },
 
     async listChannels() {

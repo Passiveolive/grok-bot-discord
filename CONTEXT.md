@@ -28,6 +28,10 @@ _Avoid_: job, responsibility, persona
 A Task from a message that mentions no bot. A router decided that the message can concern the Role of the bot. The Grok Bot decides if it acts.
 _Avoid_: broadcast, ambient task, optional task
 
+**Listened task**:
+A Task from a human message that the Bridge forwarded because listen-all is on. The message did not mention the bot. The Grok Bot decides if it acts.
+_Avoid_: ambient task, catch-all, monitor
+
 **Requester**:
 The Discord member who gave a Task. It can also be a different bot of this application.
 _Avoid_: user, author, sender
@@ -57,5 +61,5 @@ A Task that a bot of this application gives to a different bot of this applicati
 _Avoid_: hop, loop, round
 
 **Discord tools**:
-The actions that the Bridge gives to Grok Bot: read messages, send messages, answer a Task, and add reactions.
+The actions that the Bridge gives to Grok Bot: read messages, send messages, answer a Task, add reactions, and delete messages.
 _Avoid_: commands, functions, capabilities
