@@ -154,7 +154,7 @@ By default the Bridge sends a task only when a person mentions the bot or sends 
 
 Set `LISTEN_ALL_MESSAGES=true` in `.env`. Then:
 
-- Mentions and DMs still work as usual. They do not go through listen-all a second time.
+- Mentions and DMs still work as usual. They do not go through listen-all a second time. A mention of **any** bot of this Bridge is a mention task for that bot, not a listened task for the others.
 - Messages from bots, including the Bridge user, are never forwarded.
 - The Handoff includes the channel name, whether the origin is a thread, the author display name and id, the message id, and whether the message is a reply (and to whom). Grok Bot decides if it replies.
 - To reply to that message, use `answer_task`. To write in an existing thread, use `send_message` with that thread id as `channel_id`. To start a public thread from the message, set `start_thread` on `answer_task` or `send_message`.
@@ -336,6 +336,7 @@ src/
   split.ts                       Divides long messages into parts that fit in Discord
   trigger.ts                     Finds if a message gives a task (mentions and DMs)
   listen.ts                      Listen-all: channel lists and the pre-filter
+  forum.ts                       Paginates forum posts for read_messages
   config.ts                      Reads the environment variables
   index.ts                       Starts the Bridge
 test/                            The tests (bun:test)

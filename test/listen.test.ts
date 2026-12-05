@@ -31,6 +31,7 @@ test("listen-all never forwards bots, system messages, DMs, or mentions", () => 
   expect(shouldListenTo({ ...human, isSystem: true })).toBe(false);
   expect(shouldListenTo({ ...human, isDM: true })).toBe(false);
   expect(shouldListenTo({ ...human, mentionsBot: true })).toBe(false);
+  expect(shouldListenTo({ ...human, mentionsBridgeBot: true })).toBe(false);
 });
 
 test("the allowlist matches a channel by name or id, and a thread by its parent", () => {
@@ -62,7 +63,16 @@ test("emoji-only includes Unicode emoji and Discord custom emoji, with whitespac
   expect(isEmojiOnly("  🎉🎊  ")).toBe(true);
   expect(isEmojiOnly("<:party:1234567890>")).toBe(true);
   expect(isEmojiOnly("<a:wave:1> <a:wave:2>")).toBe(true);
+  expect(isEmojiOnly("1️⃣")).toBe(true);
   expect(isEmojiOnly("thanks 👍")).toBe(false);
   expect(isEmojiOnly("ok")).toBe(false);
   expect(isEmojiOnly("")).toBe(false);
+});
+
+test("a ticket id, error code, or number is not emoji-only, so listen-all still forwards it", () => {
+  expect(isEmojiOnly("42")).toBe(false);
+  expect(isEmojiOnly("500")).toBe(false);
+  expect(isEmojiOnly("#1842")).toBe(false);
+  expect(isEmojiOnly("error 503")).toBe(false);
+  expect(shouldSkipListen("42", { ...all, skipEmojiOnly: true })).toBe(false);
 });

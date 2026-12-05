@@ -18,11 +18,13 @@ export function shouldListenTo(input: {
   isSystem?: boolean;
   isDM: boolean;
   mentionsBot: boolean;
+  /** True when the message mentions any bot of this Bridge, not only this bot. */
+  mentionsBridgeBot?: boolean;
   channel: ChannelRef;
   text: string;
   listen: ListenAllConfig;
 }): boolean {
-  if (input.authorIsBot || input.isSystem || input.isDM || input.mentionsBot) return false;
+  if (input.authorIsBot || input.isSystem || input.isDM || input.mentionsBot || input.mentionsBridgeBot) return false;
   if (!matchesListenChannels(input.channel, input.listen)) return false;
   if (shouldSkipListen(input.text, input.listen)) return false;
   return true;
@@ -48,14 +50,18 @@ export function shouldSkipListen(text: string, listen: ListenAllConfig): boolean
 const CUSTOM_EMOJI = /<a?:[A-Za-z0-9_]+:\d+>/g;
 const UNICODE_EMOJI =
   /\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?)*/gu;
-const EMOJI_LEFTOVERS = /[\p{Emoji_Component}\uFE0F\uFE0E\u200D]/gu;
+/** Keycap emoji such as 1️⃣. Digits, #, and * alone are not emoji. */
+const KEYCAP_EMOJI = /[#*0-9]\uFE0F?\u20E3/g;
+/** Skin tones, variation selectors, ZWJ, and tag characters that remain after pictographs. */
+const EMOJI_JOINERS = /[\uFE0F\uFE0E\u200D\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}]/gu;
 
 /** True when the text is only emoji (Unicode or Discord custom emoji) and whitespace. */
 export function isEmojiOnly(text: string): boolean {
   const without = text
     .replace(CUSTOM_EMOJI, "")
     .replace(UNICODE_EMOJI, "")
-    .replace(EMOJI_LEFTOVERS, "")
+    .replace(KEYCAP_EMOJI, "")
+    .replace(EMOJI_JOINERS, "")
     .replace(/\s+/g, "");
   return without.length === 0 && text.trim().length > 0;
 }

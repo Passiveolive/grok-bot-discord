@@ -10,6 +10,7 @@ import {
 } from "discord.js";
 import { Refusal } from "../application/bridge";
 import type { ChannelKind, ChannelSummary, DiscordGateway, DiscordMessage } from "../application/ports";
+import { FORUM_ARCHIVED_MAX_PAGES, FORUM_ARCHIVED_PAGE, selectForumPage } from "../forum";
 import { splitMessage } from "../split";
 
 /** Text from Grok Bot must not mention @everyone, roles, or users. Only the users in mentionUserIds get a ping. */
@@ -52,12 +53,19 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
         return { messageIds, threadId: thread.id };
       }
 
-      const messageIds = await sendParts(channel, parts, files, options?.replyTo, options?.mentionUserIds);
-      if (!options?.startThread) return { messageIds };
+      if (!options?.startThread) {
+        return { messageIds: await sendParts(channel, parts, files, options?.replyTo, options?.mentionUserIds) };
+      }
 
-      const first = await channel.messages.fetch(messageIds[0]!);
+      // Start the thread from the first part in the parent channel. Later parts and files go in the thread.
+      const [firstPart, ...rest] = parts;
+      const parentFiles = rest.length === 0 ? files : [];
+      const parentIds = await sendParts(channel, [firstPart ?? ""], parentFiles, options?.replyTo, options?.mentionUserIds);
+      const first = await channel.messages.fetch(parentIds[0]!);
       const thread = await first.startThread({ name: options.startThread });
-      return { messageIds, threadId: thread.id };
+      if (rest.length === 0) return { messageIds: parentIds, threadId: thread.id };
+      const threadIds = await sendParts(thread, rest, files, undefined, options?.mentionUserIds);
+      return { messageIds: [...parentIds, ...threadIds], threadId: thread.id };
     },
 
     async readMessages(channelId, { limit, before }) {
@@ -186,17 +194,31 @@ async function readForumPosts(
   const seen = new Map<string, ThreadChannel>();
   const active = await forum.threads.fetchActive();
   for (const thread of active.threads.values()) seen.set(thread.id, thread);
-  const archived = await forum.threads.fetchArchived({
-    type: "public",
-    limit: 100,
-    ...(before ? { before } : {}),
-  });
-  for (const thread of archived.threads.values()) seen.set(thread.id, thread);
 
-  let threads = [...seen.values()].sort((a, b) => (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-  if (before) threads = threads.filter((thread) => thread.id < before);
-  threads = threads.slice(0, limit).reverse();
+  // Discord pages archived threads by archive time, not by thread id. Walk pages until
+  // this tool page is complete, or until Discord has no more archived threads.
+  let archiveBefore: Date | undefined;
+  for (let page = 0; page < FORUM_ARCHIVED_MAX_PAGES; page++) {
+    const archived = await forum.threads.fetchArchived({
+      type: "public",
+      limit: FORUM_ARCHIVED_PAGE,
+      ...(archiveBefore ? { before: archiveBefore } : {}),
+    });
+    const batch = [...archived.threads.values()];
+    for (const thread of batch) seen.set(thread.id, thread);
+    if (batch.length === 0 || archived.hasMore === false) break;
+    if (archived.hasMore !== true && batch.length < FORUM_ARCHIVED_PAGE) break;
+    const oldestArchive = batch.reduce<Date | undefined>((min, thread) => {
+      const at = thread.archivedAt;
+      if (!at) return min;
+      return min === undefined || at < min ? at : min;
+    }, undefined);
+    if (!oldestArchive) break;
+    if (archiveBefore && oldestArchive.getTime() >= archiveBefore.getTime()) break;
+    archiveBefore = oldestArchive;
+  }
 
+  const threads = selectForumPage([...seen.values()], { limit, ...(before ? { before } : {}) });
   const posts: DiscordMessage[] = [];
   for (const thread of threads) {
     const starter = await thread.fetchStarterMessage().catch(() => null);

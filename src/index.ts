@@ -111,6 +111,7 @@ async function startBridge(settings: BridgeConfig): Promise<{ name: string; brid
 
   client.on(Events.MessageCreate, async (message) => {
     const mentionsBot = message.mentions.users.has(ready.user.id);
+    const mentionsBridgeBot = [...botNames.keys()].some((id) => message.mentions.users.has(id));
     const text = extractPrompt(
       {
         content: message.content,
@@ -129,6 +130,7 @@ async function startBridge(settings: BridgeConfig): Promise<{ name: string; brid
           isSystem: message.system,
           isDM: !message.inGuild(),
           mentionsBot,
+          mentionsBridgeBot,
           channel: channelRefOf(message),
           text: messageText(message),
           listen,
