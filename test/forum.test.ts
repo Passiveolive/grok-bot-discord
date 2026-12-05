@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Refusal } from "../src/application/bridge";
 import {
   MAX_FORUM_APPLIED_TAGS,
+  changeLockKeepingArchived,
   lockChangeNeedsUnarchive,
   requireForumTagName,
   resolveForumTags,
@@ -144,6 +145,26 @@ test("if the action fails and re-archive fails, keeps the action error", async (
       "restore failed",
     ),
   ).rejects.toThrow("delete failed");
+});
+
+test("if re-archive fails after changing locked, reports the restore error", async () => {
+  const events: Array<{ archived: boolean; locked?: boolean }> = [];
+  const edit = async (body: { archived: boolean; locked?: boolean }) => {
+    events.push(body);
+    if (body.archived) throw new Error("archive failed");
+  };
+
+  await expect(changeLockKeepingArchived(edit, true, "restore failed")).rejects.toThrow("restore failed");
+  expect(events).toEqual([{ archived: false, locked: true }, { archived: true }]);
+});
+
+test("if unarchive-and-lock fails, does not try to archive and keeps that error", async () => {
+  const edit = async (body: { archived: boolean; locked?: boolean }) => {
+    if (!body.archived) throw new Error("unarchive failed");
+    throw new Error("should not archive");
+  };
+
+  await expect(changeLockKeepingArchived(edit, false, "restore failed")).rejects.toThrow("unarchive failed");
 });
 
 test("changing locked on an archived thread that stays archived needs an unarchive first", () => {

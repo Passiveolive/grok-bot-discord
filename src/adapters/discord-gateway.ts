@@ -16,6 +16,7 @@ import {
   FORUM_ARCHIVED_MAX_PAGES,
   FORUM_ARCHIVED_PAGE,
   MAX_FORUM_AVAILABLE_TAGS,
+  changeLockKeepingArchived,
   lockChangeNeedsUnarchive,
   requireForumTagName,
   resolveForumTags,
@@ -52,6 +53,8 @@ const MESSAGE_ARCHIVE_RESTORE_FAILED =
   "The message was deleted, but the Bridge user could not archive the thread again. Use set_thread_archived. This needs the Manage Threads permission.";
 const TAGS_ARCHIVE_RESTORE_FAILED =
   "The tags were set, but the Bridge user could not archive the thread again. Use set_thread_archived. This needs the Manage Threads permission.";
+const LOCK_ARCHIVE_RESTORE_FAILED =
+  "The lock was updated, but the Bridge user could not archive the thread again. Use set_thread_archived. This needs the Manage Threads permission.";
 
 /** Does the actions of the Discord tools with discord.js, as the Bridge user. */
 export function createDiscordGateway(client: Client<true>): DiscordGateway {
@@ -268,17 +271,15 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
         }
       };
       const body = { archived, ...(locked !== undefined ? { locked } : {}) };
-      if (lockChangeNeedsUnarchive(Boolean(thread.archived), archived, locked)) {
-        await edit({ archived: false, locked: locked! });
-        await edit({ archived: true });
+      if (locked !== undefined && lockChangeNeedsUnarchive(Boolean(thread.archived), archived, locked)) {
+        await changeLockKeepingArchived(edit, locked, LOCK_ARCHIVE_RESTORE_FAILED);
         return;
       }
       try {
         await edit(body);
       } catch (error) {
         if (discordErrorCode(error) === INVALID_ON_ARCHIVED_THREAD && locked !== undefined && archived) {
-          await edit({ archived: false, locked });
-          await edit({ archived: true });
+          await changeLockKeepingArchived(edit, locked, LOCK_ARCHIVE_RESTORE_FAILED);
           return;
         }
         throw error;

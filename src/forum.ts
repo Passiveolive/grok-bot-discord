@@ -75,6 +75,24 @@ export function lockChangeNeedsUnarchive(currentlyArchived: boolean, stayArchive
 }
 
 /**
+ * Discord cannot change `locked` on an archived thread in one request.
+ * Unarchive and set locked, then archive again. If re-archive fails, the lock
+ * has already changed, so throw restoreError instead of the archive error.
+ */
+export async function changeLockKeepingArchived(
+  edit: (body: { archived: boolean; locked?: boolean }) => Promise<unknown>,
+  locked: boolean,
+  restoreError: string,
+): Promise<void> {
+  await edit({ archived: false, locked });
+  try {
+    await edit({ archived: true });
+  } catch {
+    throw new Refusal(restoreError);
+  }
+}
+
+/**
  * Unarchives a thread, runs the action, then restores the archived state.
  * Discord rejects some actions on archived threads (delete a message, set tags).
  * If the action succeeds and re-archive fails, throws restoreError so the caller
