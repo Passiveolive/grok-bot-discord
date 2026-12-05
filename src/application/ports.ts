@@ -24,6 +24,22 @@ export interface ChannelSummary {
   type?: ChannelKind;
   parentId?: string;
   parentName?: string;
+  /** True when this thread or forum post is archived. */
+  archived?: boolean;
+}
+
+/** A tag that a forum channel offers, or that a forum post has. */
+export interface ForumTag {
+  id: string;
+  name: string;
+  moderated: boolean;
+  emoji?: string;
+}
+
+/** IDs and/or names of tags to apply to a forum post. An empty list removes all tags. */
+export interface ThreadTagInput {
+  ids?: string[];
+  names?: string[];
 }
 
 /** A file that Grok Bot attaches to a message. */
@@ -54,6 +70,12 @@ export interface DiscordGateway {
   readReplyChain(channelId: string, messageId: string, limit: number): Promise<DiscordMessage[]>;
   addReaction(channelId: string, messageId: string, emoji: string): Promise<void>;
   deleteMessage(channelId: string, messageId: string): Promise<void>;
+  /** Delete a thread or forum post. Works when the thread is archived. Needs Manage Threads. */
+  deleteThread(threadId: string): Promise<void>;
+  setThreadArchived(threadId: string, archived: boolean, locked?: boolean): Promise<void>;
+  listForumTags(channelId: string): Promise<ForumTag[]>;
+  setThreadTags(threadId: string, tags: ThreadTagInput): Promise<ForumTag[]>;
+  createForumTag(channelId: string, name: string, emoji?: string): Promise<ForumTag>;
   listChannels(): Promise<ChannelSummary[]>;
 }
 

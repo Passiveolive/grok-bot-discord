@@ -4,7 +4,7 @@ This project connects [Grok Bot](https://x.ai/bot) to Discord. Grok Bot operates
 
 - **Give work to Grok Bot from Discord.** Mention the bot in a channel, or send it a direct message (DM). Grok Bot receives the task and does the work with its own computer and tools. You can also turn on **listen-all**, so every new human message in selected channels becomes a task. Mentions and DMs stay the default.
 - **Grok Bot answers in Discord.** When the work is complete, the Answer shows as a reply to the message that gave the task. Grok Bot can also reply in a thread.
-- **Grok Bot uses Discord.** Grok Bot can read the conversation in a channel, thread, or forum, send messages, add reactions, and delete messages. It can also do this from routines, for example to post a report each morning.
+- **Grok Bot uses Discord.** Grok Bot can read the conversation in a channel, thread, or forum, send messages, add reactions, delete messages and threads, archive forum posts, and set forum tags. It can also do this from routines, for example to post a report each morning.
 
 > xAI does not make or support this project. You operate the Bridge yourself. Grok Bot uses your Grok Bot plan for each task.
 
@@ -38,10 +38,15 @@ Grok Bot has no Discord integration and no API to send it messages. This project
 | --- | --- |
 | `answer_task` | Post the Answer to a task, as a reply to the message that gave the task, also with files. Set `start_thread` to answer in a new public thread from that message. |
 | `send_message` | Send a message to a channel or thread, also as a reply to a message, also with files. Set `start_thread` to create a public thread. A thread id works as `channel_id`. |
-| `read_messages` | Read recent messages of a channel or thread, oldest first (a maximum of 100 in one call). Set `before` to the oldest id from the last page to read older messages. On a forum channel, this returns recent posts (threads). |
+| `read_messages` | Read recent messages of a channel or thread, oldest first (a maximum of 100 in one call). Set `before` to the oldest id from the last page to read older messages. On a forum channel, this returns recent posts (threads), including archived posts. |
 | `add_reaction` | Add an emoji reaction to a message |
-| `delete_message` | Delete a message. Deleting another member's message needs **Manage Messages**. |
-| `list_channels` | List the text channels, announcement channels, forums, and active threads that the Bridge bot can see |
+| `delete_message` | Delete a message. Deleting another member's message needs **Manage Messages**. In an archived thread, the Bridge unarchives, deletes, then archives again. |
+| `delete_thread` | Delete a thread or forum post, including when it is archived. Needs **Manage Threads**. |
+| `set_thread_archived` | Archive, unarchive, or lock a thread or forum post. Needs **Manage Threads**. |
+| `list_forum_tags` | List the tags a forum offers (id, name, emoji, moderated). |
+| `set_thread_tags` | Replace the tags on a forum post, by id or name, at most 5. Needs **Manage Threads**. |
+| `create_forum_tag` | Create a tag on a forum. Needs **Manage Channels**. |
+| `list_channels` | List the text channels, announcement channels, forums, active threads, and archived forum posts that the Bridge bot can see |
 
 With more than one Discord bot, each tool except `answer_task` has a `bot` setting, and `answer_task` and `send_message` have a `mention` setting to give tasks to a different bot. See [More than one Grok Bot](#more-than-one-grok-bot).
 
@@ -77,11 +82,13 @@ The Bridge does not let messages from Grok Bot mention @everyone, roles, or user
    | Read Message History | `read_messages` and the conversation of a task |
    | Add Reactions | 👀 when a task arrives, and `add_reaction` |
    | Manage Messages | `delete_message` for messages that the bot did not send |
+   | Manage Threads | `delete_thread`, `set_thread_archived`, `set_thread_tags`, and `delete_message` in an archived thread |
+   | Manage Channels | `create_forum_tag` |
 
    You can also open this invite URL (replace `YOUR_APP_ID` with the Application ID on the **General Information** page). The number is the permission bitfield above:
 
    ```text
-   https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&permissions=309237771328&scope=bot
+   https://discord.com/oauth2/authorize?client_id=YOUR_APP_ID&permissions=326417640528&scope=bot
    ```
 
 5. Open the URL that the page shows. Add the bot to your server.
@@ -178,7 +185,7 @@ With more than one Discord bot, listen-all in `.env` applies to every bot. In `b
 `read_messages` reads a **maximum of 100** messages per call, oldest first. To read more history, call it again with `before` set to the `id` of the oldest message from the last page. Repeat until a page has fewer messages than `limit`.
 
 - **Text channel or thread:** `channel_id` is that channel or thread. Threads and forum posts are channels in Discord, so their ids work as `channel_id`.
-- **Forum channel** (for example `#feature-requests`): `read_messages` returns recent **posts** (threads). Each item's `id` is the thread id. Use that id as `channel_id` to read the discussion inside the post, or as `before` to read older posts. `list_channels` includes forums and **active** threads. Archived forum posts still appear through `read_messages` on the forum.
+- **Forum channel** (for example `#feature-requests`): `read_messages` returns recent **posts** (threads), **including archived posts**. Each item's `id` is the thread id. Use that id as `channel_id` to read the discussion inside the post, or as `before` to read older posts. `list_channels` includes forums, active threads, and archived forum posts (`archived: true`). Delete a post with `delete_thread`. Close it with `set_thread_archived`. Change its tags with `set_thread_tags` after `list_forum_tags`. See [ADR 0008](docs/adr/0008-forum-moderation.md).
 
 ## More than one Grok Bot
 
@@ -260,7 +267,7 @@ The settings are environment variables. Bun reads them from the `.env` file auto
 
 ## Security
 
-- **Keep `MCP_TOKEN` secret.** A person with this token can read, send, and delete messages in Discord as each bot of the Bridge.
+- **Keep `MCP_TOKEN` secret.** A person with this token can read, send, and delete messages in Discord as each bot of the Bridge, and can delete threads and change forum tags.
 - **Grok Bot can act in all channels that the bot can see.** Text that Grok Bot reads can try to make it do something bad. Use Discord permissions to limit the channels of the bot.
 - **Use HTTPS.** Put the MCP server behind HTTPS, for example with a reverse proxy or a tunnel.
 
@@ -338,7 +345,7 @@ src/
   split.ts                       Divides long messages into parts that fit in Discord
   trigger.ts                     Finds if a message gives a task (mentions and DMs)
   listen.ts                      Listen-all: channel lists and the pre-filter
-  forum.ts                       Paginates forum posts for read_messages
+  forum.ts                       Paginates forum posts and resolves forum tags
   config.ts                      Reads the environment variables
   index.ts                       Starts the Bridge
 test/                            The tests (bun:test)

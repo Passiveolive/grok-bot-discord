@@ -165,7 +165,7 @@ function createDiscordTools(bridges: Bridges): McpServer {
     "read_messages",
     {
       description:
-        "Read recent messages of a Discord channel or thread, oldest first. Discord returns a maximum of 100 messages per call. If you receive as many messages as the limit, call again with before set to the id of the oldest message to read the next older page. On a forum channel, this returns recent posts (threads): each item's id is the thread id. Use that id as channel_id to read the discussion in the post, or as before to read older posts.",
+        "Read recent messages of a Discord channel or thread, oldest first. Discord returns a maximum of 100 messages per call. If you receive as many messages as the limit, call again with before set to the id of the oldest message to read the next older page. On a forum channel, this returns recent posts (threads), including archived posts: each item's id is the thread id. Use that id as channel_id to read the discussion in the post, or as before to read older posts.",
       inputSchema: {
         bot,
         channel_id: z.string().describe("The ID of the channel, thread, or forum."),
@@ -214,7 +214,7 @@ function createDiscordTools(bridges: Bridges): McpServer {
     "delete_message",
     {
       description:
-        "Delete a Discord message. Deleting another member's message needs the Manage Messages permission. The bot can delete its own messages without that permission.",
+        "Delete a Discord message. Deleting another member's message needs the Manage Messages permission. The bot can delete its own messages without that permission. If the message is in an archived thread, the Bridge unarchives the thread, deletes the message, then archives the thread again.",
       inputSchema: {
         bot,
         channel_id: z.string().describe("The ID of the channel or thread that has the message."),
@@ -228,10 +228,126 @@ function createDiscordTools(bridges: Bridges): McpServer {
       }),
   );
   mcp.registerTool(
+    "delete_thread",
+    {
+      description:
+        "Delete a Discord thread or forum post, including when it is archived. This needs the Manage Threads permission. The id is the thread id (the same id that read_messages returns for a forum post).",
+      inputSchema: {
+        bot,
+        thread_id: z.string().describe("The ID of the thread or forum post to delete."),
+      },
+    },
+    ({ bot: name, thread_id }) =>
+      run(async () => {
+        await bridges.deleteThread(name, thread_id);
+        return "Deleted.";
+      }),
+  );
+  mcp.registerTool(
+    "set_thread_archived",
+    {
+      description:
+        "Archive or unarchive a Discord thread or forum post. Optionally lock it so only members with Manage Threads can unarchive it. This needs the Manage Threads permission.",
+      inputSchema: {
+        bot,
+        thread_id: z.string().describe("The ID of the thread or forum post."),
+        archived: z.boolean().describe("True to archive (close) the thread, false to unarchive it."),
+        locked: z
+          .boolean()
+          .optional()
+          .describe("If true, only members with Manage Threads can unarchive the thread. If false, unlock it."),
+      },
+    },
+    ({ bot: name, thread_id, archived, locked }) =>
+      run(async () => {
+        await bridges.setThreadArchived(name, thread_id, archived, locked);
+        if (archived && locked) return "Archived and locked.";
+        if (!archived && locked) return "Unarchived and locked.";
+        if (!archived && locked === false) return "Unarchived and unlocked.";
+        return archived ? "Archived." : "Unarchived.";
+      }),
+  );
+  mcp.registerTool(
+    "list_forum_tags",
+    {
+      description: "List the tags that a Discord forum offers (id, name, emoji, moderated).",
+      inputSchema: {
+        bot,
+        channel_id: z.string().describe("The ID of the forum channel. Use list_channels to find it."),
+      },
+    },
+    ({ bot: name, channel_id }) =>
+      run(async () =>
+        JSON.stringify(
+          (await bridges.listForumTags(name, channel_id)).map((tag) => ({
+            id: tag.id,
+            name: tag.name,
+            moderated: tag.moderated,
+            ...(tag.emoji ? { emoji: tag.emoji } : {}),
+          })),
+        ),
+      ),
+  );
+  mcp.registerTool(
+    "set_thread_tags",
+    {
+      description:
+        "Replace the tags on a Discord forum post. Set tag_ids and/or tag_names from list_forum_tags. An empty list removes all tags. A post can have a maximum of 5 tags. This needs the Manage Threads permission.",
+      inputSchema: {
+        bot,
+        thread_id: z.string().describe("The ID of the forum post (thread)."),
+        tag_ids: z.array(z.string()).optional().describe("The IDs of the tags to apply. This replaces the current tags."),
+        tag_names: z
+          .array(z.string())
+          .optional()
+          .describe("The names of the tags to apply, instead of or together with tag_ids."),
+      },
+    },
+    ({ bot: name, thread_id, tag_ids, tag_names }) =>
+      run(async () =>
+        JSON.stringify(
+          (
+            await bridges.setThreadTags(name, thread_id, {
+              ...(tag_ids ? { ids: tag_ids } : {}),
+              ...(tag_names ? { names: tag_names } : {}),
+            })
+          ).map((tag) => ({
+            id: tag.id,
+            name: tag.name,
+            moderated: tag.moderated,
+            ...(tag.emoji ? { emoji: tag.emoji } : {}),
+          })),
+        ),
+      ),
+  );
+  mcp.registerTool(
+    "create_forum_tag",
+    {
+      description:
+        "Create a tag on a Discord forum. This needs the Manage Channels permission. A forum can have a maximum of 20 tags. The name can have a maximum of 20 characters.",
+      inputSchema: {
+        bot,
+        channel_id: z.string().describe("The ID of the forum channel."),
+        name: z.string().describe("The name of the new tag."),
+        emoji: z.string().optional().describe("A Unicode emoji, or a custom emoji of the form <:name:id>."),
+      },
+    },
+    ({ bot: name, channel_id, name: tagName, emoji }) =>
+      run(async () => {
+        const tag = await bridges.createForumTag(name, channel_id, tagName, emoji);
+        return JSON.stringify({
+          id: tag.id,
+          name: tag.name,
+          moderated: tag.moderated,
+          ...(tag.emoji ? { emoji: tag.emoji } : {}),
+        });
+      }),
+  );
+  mcp.registerTool(
     "list_channels",
     {
       description:
-        "List the Discord text channels, announcement channels, forums, and active threads where you can read and send messages, and the bots that can see each channel. To read older forum posts, use read_messages on the forum channel_id.",
+        "List the Discord text channels, announcement channels, forums, active threads, and archived forum posts where you can read and send messages, and the bots that can see each channel. Archived threads have archived: true. To read older forum posts, use read_messages on the forum channel_id.",
     },
     () =>
       run(async () =>
@@ -244,6 +360,7 @@ function createDiscordTools(bridges: Bridges): McpServer {
             ...(c.type ? { type: c.type } : {}),
             ...(c.parentId ? { parent_id: c.parentId } : {}),
             ...(c.parentName ? { parent_name: c.parentName } : {}),
+            ...(c.archived ? { archived: true } : {}),
           })),
         ),
       ),

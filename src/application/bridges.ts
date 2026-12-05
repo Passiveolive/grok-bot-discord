@@ -1,5 +1,5 @@
 import { mentions, Refusal, type Bridge, type Mention } from "./bridge";
-import type { Attachment, ChannelSummary, Router, SendResult } from "./ports";
+import type { Attachment, ChannelSummary, Router, SendResult, ThreadTagInput } from "./ports";
 
 /** The default maximum number of Tasks between bots in one Conversation. */
 export const MAX_BOT_STEPS = 10;
@@ -184,6 +184,26 @@ export function createBridges(bridges: Record<string, Bridge>, options: BridgesO
 
     async deleteMessage(bot: string | undefined, channelId: string, messageId: string) {
       await this.bot(bot).deleteMessage(channelId, messageId);
+    },
+
+    async deleteThread(bot: string | undefined, threadId: string) {
+      await this.bot(bot).deleteThread(threadId);
+    },
+
+    async setThreadArchived(bot: string | undefined, threadId: string, archived: boolean, locked?: boolean) {
+      await this.bot(bot).setThreadArchived(threadId, archived, locked);
+    },
+
+    async listForumTags(bot: string | undefined, channelId: string) {
+      return this.bot(bot).listForumTags(channelId);
+    },
+
+    async setThreadTags(bot: string | undefined, threadId: string, tags: ThreadTagInput) {
+      return this.bot(bot).setThreadTags(threadId, tags);
+    },
+
+    async createForumTag(bot: string | undefined, channelId: string, name: string, emoji?: string) {
+      return this.bot(bot).createForumTag(channelId, name, emoji);
     },
 
     /** Each channel one time, with the bots that can see it. */

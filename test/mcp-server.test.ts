@@ -5,7 +5,7 @@ import { createBridge, Refusal } from "../src/application/bridge";
 import { createBridges } from "../src/application/bridges";
 import { openTaskStore } from "../src/adapters/sqlite-task-store";
 import { startMcpServer } from "../src/adapters/mcp-server";
-import { MISSING_MANAGE_MESSAGES } from "../src/adapters/discord-gateway";
+import { MISSING_MANAGE_MESSAGES, MISSING_MANAGE_THREADS, unknownMessage, unknownThread } from "../src/adapters/discord-gateway";
 import { FakeDiscord, FakeRoutine } from "./support/fakes";
 
 const TOKEN = "connector-token";
@@ -59,10 +59,15 @@ describe("Discord tools", () => {
     expect(tools.map((t) => t.name).sort()).toEqual([
       "add_reaction",
       "answer_task",
+      "create_forum_tag",
       "delete_message",
+      "delete_thread",
       "list_channels",
+      "list_forum_tags",
       "read_messages",
       "send_message",
+      "set_thread_archived",
+      "set_thread_tags",
     ]);
   });
 });
@@ -244,6 +249,19 @@ describe("delete_message", () => {
     expect(discord.deleted).toEqual([{ channelId: "c1", messageId: "m9" }]);
   });
 
+  test("sends a clear error when the message id is unknown", async () => {
+    const { discord, url } = setup();
+    discord.deleteMessage = async () => {
+      throw new Refusal(unknownMessage("m9"));
+    };
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "delete_message", arguments: { channel_id: "c1", message_id: "m9" } });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('There is no message with the ID "m9"');
+  });
+
   test("sends a clear error when the Bridge user cannot manage messages", async () => {
     const { discord, url } = setup();
     discord.deleteMessage = async () => {
@@ -255,6 +273,149 @@ describe("delete_message", () => {
 
     expect(result.isError).toBe(true);
     expect(textOf(result)).toBe(MISSING_MANAGE_MESSAGES);
+  });
+});
+
+describe("forum moderation", () => {
+  test("delete_thread deletes a thread or forum post", async () => {
+    const { discord, url } = setup();
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "delete_thread", arguments: { thread_id: "t9" } });
+
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe("Deleted.");
+    expect(discord.deletedThreads).toEqual(["t9"]);
+  });
+
+  test("delete_thread sends a clear error when the Bridge user cannot manage threads", async () => {
+    const { discord, url } = setup();
+    discord.deleteThread = async () => {
+      throw new Refusal(MISSING_MANAGE_THREADS);
+    };
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "delete_thread", arguments: { thread_id: "t9" } });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(MISSING_MANAGE_THREADS);
+  });
+
+  test("delete_thread sends a clear error when the thread id is unknown", async () => {
+    const { discord, url } = setup();
+    discord.deleteThread = async () => {
+      throw new Refusal(unknownThread("nope"));
+    };
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "delete_thread", arguments: { thread_id: "nope" } });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('There is no thread or forum post with the ID "nope"');
+  });
+
+  test("set_thread_archived archives, unarchives, and can lock a thread", async () => {
+    const { discord, url } = setup();
+    const client = await connect(url);
+
+    const archived = await client.callTool({
+      name: "set_thread_archived",
+      arguments: { thread_id: "t9", archived: true, locked: true },
+    });
+    const opened = await client.callTool({ name: "set_thread_archived", arguments: { thread_id: "t9", archived: false } });
+
+    expect(textOf(archived)).toBe("Archived and locked.");
+    expect(textOf(opened)).toBe("Unarchived.");
+    expect(discord.threadArchives).toEqual([
+      { threadId: "t9", archived: true, locked: true },
+      { threadId: "t9", archived: false },
+    ]);
+  });
+
+  test("list_forum_tags returns the tags of a forum", async () => {
+    const { discord, url } = setup();
+    discord.forumTags.set("f1", [{ id: "1", name: "bug", moderated: true, emoji: "🐛" }]);
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "list_forum_tags", arguments: { channel_id: "f1" } });
+
+    expect(JSON.parse(textOf(result))).toEqual([{ id: "1", name: "bug", moderated: true, emoji: "🐛" }]);
+  });
+
+  test("set_thread_tags replaces tags by id or name, and refuses more than five", async () => {
+    const { discord, url } = setup();
+    discord.forumTags.set("f1", [
+      { id: "1", name: "bug", moderated: false },
+      { id: "2", name: "feature", moderated: false },
+      { id: "3", name: "docs", moderated: false },
+      { id: "4", name: "urgent", moderated: false },
+      { id: "5", name: "dup", moderated: false },
+      { id: "6", name: "extra", moderated: false },
+    ]);
+    discord.threadForum.set("t9", "f1");
+    const client = await connect(url);
+
+    const ok = await client.callTool({
+      name: "set_thread_tags",
+      arguments: { thread_id: "t9", tag_ids: ["1"], tag_names: ["feature"] },
+    });
+    const tooMany = await client.callTool({
+      name: "set_thread_tags",
+      arguments: { thread_id: "t9", tag_ids: ["1", "2", "3", "4", "5", "6"] },
+    });
+
+    expect(JSON.parse(textOf(ok))).toEqual([
+      { id: "1", name: "bug", moderated: false },
+      { id: "2", name: "feature", moderated: false },
+    ]);
+    expect(textOf(tooMany)).toBe("A forum post can have a maximum of 5 tags.");
+    expect(discord.tagUpdates[0]).toEqual({ threadId: "t9", ids: ["1"], names: ["feature"] });
+  });
+
+  test("create_forum_tag creates a tag on a forum", async () => {
+    const { discord, url } = setup();
+    const client = await connect(url);
+
+    const result = await client.callTool({
+      name: "create_forum_tag",
+      arguments: { channel_id: "f1", name: "bug", emoji: "🐛" },
+    });
+
+    expect(JSON.parse(textOf(result))).toEqual({ id: "1000", name: "bug", moderated: false, emoji: "🐛" });
+    expect(discord.createdTags).toEqual([{ channelId: "f1", name: "bug", emoji: "🐛" }]);
+  });
+
+  test("list_channels includes archived forum posts", async () => {
+    const { discord, url } = setup();
+    discord.channels = [
+      { id: "f1", name: "feature-requests", guildName: "Team", type: "forum" },
+      {
+        id: "t9",
+        name: "Dark mode",
+        guildName: "Team",
+        type: "thread",
+        parentId: "f1",
+        parentName: "feature-requests",
+        archived: true,
+      },
+    ];
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "list_channels", arguments: {} });
+
+    expect(JSON.parse(textOf(result))).toEqual([
+      { id: "f1", name: "feature-requests", server: "Team", bots: ["default"], type: "forum" },
+      {
+        id: "t9",
+        name: "Dark mode",
+        server: "Team",
+        bots: ["default"],
+        type: "thread",
+        parent_id: "f1",
+        parent_name: "feature-requests",
+        archived: true,
+      },
+    ]);
   });
 });
 
