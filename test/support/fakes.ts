@@ -1,6 +1,14 @@
-import type { ChannelSummary, DiscordGateway, DiscordMessage, SendOptions } from "../../src/application/ports";
+import type {
+  ChannelSummary,
+  DiscordGateway,
+  DiscordMessage,
+  ForumTag,
+  SendOptions,
+  ThreadTagInput,
+} from "../../src/application/ports";
 import type { HandoffContext, Routine, Router, UnaddressedMessage } from "../../src/application/ports";
 import type { Task } from "../../src/domain/task";
+import { resolveForumTags, requireForumTagName } from "../../src/forum";
 
 /** A fake Discord at the system boundary. It records what the Bridge does in Discord. */
 export class FakeDiscord implements DiscordGateway {
@@ -14,6 +22,14 @@ export class FakeDiscord implements DiscordGateway {
   }> = [];
   reactions: Array<{ channelId: string; messageId: string; emoji: string }> = [];
   deleted: Array<{ channelId: string; messageId: string }> = [];
+  deletedThreads: string[] = [];
+  threadArchives: Array<{ threadId: string; archived: boolean; locked?: boolean }> = [];
+  tagUpdates: Array<{ threadId: string; ids?: string[]; names?: string[] }> = [];
+  createdTags: Array<{ channelId: string; name: string; emoji?: string }> = [];
+  /** Available tags of a forum, keyed by channel id. */
+  forumTags = new Map<string, ForumTag[]>();
+  /** Forum channel of a thread, keyed by thread id. Used by setThreadTags. */
+  threadForum = new Map<string, string>();
   history = new Map<string, DiscordMessage[]>();
   channels: ChannelSummary[] = [];
   /** The messages that each message replies to, oldest first. */
@@ -52,6 +68,36 @@ export class FakeDiscord implements DiscordGateway {
 
   async deleteMessage(channelId: string, messageId: string) {
     this.deleted.push({ channelId, messageId });
+  }
+
+  async deleteThread(threadId: string) {
+    this.deletedThreads.push(threadId);
+  }
+
+  async setThreadArchived(threadId: string, archived: boolean, locked?: boolean) {
+    this.threadArchives.push({ threadId, archived, ...(locked !== undefined ? { locked } : {}) });
+  }
+
+  async listForumTags(channelId: string) {
+    return [...(this.forumTags.get(channelId) ?? [])];
+  }
+
+  async setThreadTags(threadId: string, tags: ThreadTagInput) {
+    this.tagUpdates.push({ threadId, ...tags });
+    const forumId = this.threadForum.get(threadId) ?? threadId;
+    const available = this.forumTags.get(forumId) ?? [];
+    const ids = resolveForumTags(available, tags);
+    return ids.map((id) => available.find((tag) => tag.id === id)!);
+  }
+
+  async createForumTag(channelId: string, name: string, emoji?: string) {
+    const tagName = requireForumTagName(name);
+    this.createdTags.push({ channelId, name: tagName, ...(emoji ? { emoji } : {}) });
+    const tag: ForumTag = { id: String(this.#nextId++), name: tagName, moderated: false, ...(emoji ? { emoji } : {}) };
+    const list = this.forumTags.get(channelId) ?? [];
+    list.push(tag);
+    this.forumTags.set(channelId, list);
+    return tag;
   }
 
   async listChannels() {

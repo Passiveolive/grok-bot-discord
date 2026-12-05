@@ -1,32 +1,115 @@
 import {
   ChannelType,
   PermissionFlagsBits,
+  parseEmoji,
   type Channel,
   type Client,
   type ForumChannel,
+  type GuildChannel,
   type MediaChannel,
   type Message,
   type ThreadChannel,
 } from "discord.js";
 import { Refusal } from "../application/bridge";
-import type { ChannelKind, ChannelSummary, DiscordGateway, DiscordMessage } from "../application/ports";
-import { FORUM_ARCHIVED_MAX_PAGES, FORUM_ARCHIVED_PAGE, selectForumPage } from "../forum";
+import type { ChannelKind, ChannelSummary, DiscordGateway, DiscordMessage, ForumTag } from "../application/ports";
+import {
+  FORUM_ARCHIVED_MAX_PAGES,
+  FORUM_ARCHIVED_PAGE,
+  MAX_FORUM_AVAILABLE_TAGS,
+  requireForumTagName,
+  resolveForumTags,
+  selectForumPage,
+  withRestoredArchive,
+} from "../forum";
 import { splitMessage } from "../split";
 
 /** Text from Grok Bot must not mention @everyone, roles, or users. Only the users in mentionUserIds get a ping. */
 const allowedMentions = (users: string[] = []) => ({ parse: [] as never[], users, repliedUser: true });
 
+const UNKNOWN_CHANNEL = 10003;
+const UNKNOWN_MESSAGE = 10008;
+const MISSING_PERMISSIONS = 50013;
+const INVALID_ON_ARCHIVED_THREAD = 50083;
+
 const MISSING_MANAGE_MESSAGES =
   "The Bridge user does not have the Manage Messages permission in this channel, so it cannot delete another member's message. Grant Manage Messages to the bot, then try again. The bot can delete its own messages without that permission.";
 
+const MISSING_MANAGE_THREADS =
+  "The Bridge user does not have the Manage Threads permission in this channel, so it cannot delete this thread, archive or unarchive it, or change its tags. Grant Manage Threads to the bot, then try again.";
+
+const MISSING_MANAGE_CHANNELS =
+  "The Bridge user does not have the Manage Channels permission in this forum, so it cannot create a tag. Grant Manage Channels to the bot, then try again.";
+
+const unknownThread = (id: string) =>
+  `There is no thread or forum post with the ID "${id}". Use list_channels or read_messages to find the id.`;
+const unknownMessage = (id: string) => `There is no message with the ID "${id}" in this channel.`;
+const unknownForum = (id: string) => `There is no forum with the ID "${id}". Use list_channels to find a forum.`;
+const unknownChannel = (id: string) => `There is no channel with the ID "${id}". Use list_channels to find the id.`;
+
 /** Does the actions of the Discord tools with discord.js, as the Bridge user. */
 export function createDiscordGateway(client: Client<true>): DiscordGateway {
+  async function fetchChannel(channelId: string) {
+    try {
+      const channel = await client.channels.fetch(channelId);
+      if (!channel) throw new Refusal(unknownChannel(channelId));
+      return channel;
+    } catch (error) {
+      if (error instanceof Refusal) throw error;
+      if (discordErrorCode(error) === UNKNOWN_CHANNEL) throw new Refusal(unknownChannel(channelId));
+      throw error;
+    }
+  }
+
   async function textChannel(channelId: string) {
-    const channel = await client.channels.fetch(channelId);
-    if (!channel?.isTextBased() || !channel.isSendable()) {
+    const channel = await fetchChannel(channelId);
+    if (!channel.isTextBased() || !channel.isSendable()) {
       throw new Error(`The channel ${channelId} is not a text channel that the Bridge user can use.`);
     }
     return channel;
+  }
+
+  async function fetchThread(threadId: string): Promise<ThreadChannel> {
+    try {
+      const channel = await client.channels.fetch(threadId);
+      if (!channel) throw new Refusal(unknownThread(threadId));
+      if (!channel.isThread()) throw new Refusal(`The channel ${threadId} is not a thread or forum post. Use a thread id.`);
+      return channel;
+    } catch (error) {
+      if (error instanceof Refusal) throw error;
+      if (discordErrorCode(error) === UNKNOWN_CHANNEL) throw new Refusal(unknownThread(threadId));
+      throw error;
+    }
+  }
+
+  async function fetchForum(channelId: string): Promise<ForumChannel | MediaChannel> {
+    try {
+      const channel = await client.channels.fetch(channelId);
+      if (!channel) throw new Refusal(unknownForum(channelId));
+      if (!channel.isThreadOnly()) throw new Refusal(`The channel ${channelId} is not a forum. Use list_channels to find a forum.`);
+      return channel;
+    } catch (error) {
+      if (error instanceof Refusal) throw error;
+      if (discordErrorCode(error) === UNKNOWN_CHANNEL) throw new Refusal(unknownForum(channelId));
+      throw error;
+    }
+  }
+
+  function requirePermission(channel: GuildChannel | ThreadChannel, bit: bigint, message: string) {
+    const me = channel.guild.members.me;
+    const perms = me ? channel.permissionsFor(me) : null;
+    if (!perms?.has(bit)) throw new Refusal(message);
+  }
+
+  async function runOnThread<T>(thread: ThreadChannel, action: () => Promise<T>): Promise<T> {
+    if (thread.archived) return withRestoredArchive(thread, action);
+    try {
+      return await action();
+    } catch (error) {
+      if (discordErrorCode(error) === INVALID_ON_ARCHIVED_THREAD) {
+        return withRestoredArchive({ archived: true, setArchived: (archived) => thread.setArchived(archived) }, action);
+      }
+      throw error;
+    }
   }
 
   return {
@@ -69,11 +152,11 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
     },
 
     async readMessages(channelId, { limit, before }) {
-      const channel = await client.channels.fetch(channelId);
-      if (channel?.type === ChannelType.GuildForum || channel?.type === ChannelType.GuildMedia) {
+      const channel = await fetchChannel(channelId);
+      if (channel.isThreadOnly()) {
         return readForumPosts(channel, { limit, before });
       }
-      if (!channel?.isTextBased() || !("messages" in channel)) {
+      if (!channel.isTextBased() || !("messages" in channel)) {
         throw new Error(`The channel ${channelId} is not a text channel that the Bridge user can use.`);
       }
       const messages = await channel.messages.fetch({ limit, ...(before ? { before } : {}) });
@@ -104,7 +187,7 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
 
     async deleteMessage(channelId, messageId) {
       const channel = await textChannel(channelId);
-      const message = await channel.messages.fetch(messageId);
+      const message = await fetchMessage(channel, messageId);
       if (message.author.id !== client.user.id) {
         const guild = "guild" in channel ? channel.guild : null;
         if (!guild) {
@@ -116,16 +199,112 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
           throw new Refusal(MISSING_MANAGE_MESSAGES);
         }
       }
+      const remove = async () => {
+        try {
+          await message.delete();
+        } catch (error) {
+          if (discordErrorCode(error) === UNKNOWN_MESSAGE) throw new Refusal(unknownMessage(messageId));
+          if (isMissingPermissions(error)) throw new Refusal(MISSING_MANAGE_MESSAGES);
+          throw error;
+        }
+      };
       try {
-        await message.delete();
+        if (channel.isThread()) await runOnThread(channel, remove);
+        else await remove();
       } catch (error) {
+        if (error instanceof Refusal) throw error;
         if (isMissingPermissions(error)) throw new Refusal(MISSING_MANAGE_MESSAGES);
         throw error;
       }
     },
 
+    async deleteThread(threadId) {
+      const thread = await fetchThread(threadId);
+      requirePermission(thread, PermissionFlagsBits.ManageThreads, MISSING_MANAGE_THREADS);
+      try {
+        await thread.delete();
+      } catch (error) {
+        if (discordErrorCode(error) === INVALID_ON_ARCHIVED_THREAD) {
+          await thread.setArchived(false);
+          await thread.delete();
+          return;
+        }
+        if (discordErrorCode(error) === UNKNOWN_CHANNEL) throw new Refusal(unknownThread(threadId));
+        if (isMissingPermissions(error)) throw new Refusal(MISSING_MANAGE_THREADS);
+        throw error;
+      }
+    },
+
+    async setThreadArchived(threadId, archived, locked) {
+      const thread = await fetchThread(threadId);
+      requirePermission(thread, PermissionFlagsBits.ManageThreads, MISSING_MANAGE_THREADS);
+      try {
+        await thread.edit({ archived, ...(locked !== undefined ? { locked } : {}) });
+      } catch (error) {
+        if (isMissingPermissions(error)) throw new Refusal(MISSING_MANAGE_THREADS);
+        throw error;
+      }
+    },
+
+    async listForumTags(channelId) {
+      const forum = await fetchForum(channelId);
+      return forum.availableTags.map(toForumTag);
+    },
+
+    async setThreadTags(threadId, tags) {
+      const thread = await fetchThread(threadId);
+      const parent = thread.parent;
+      if (!parent?.isThreadOnly()) {
+        throw new Refusal("This thread is not a forum post, so it has no tags.");
+      }
+      requirePermission(thread, PermissionFlagsBits.ManageThreads, MISSING_MANAGE_THREADS);
+      const ids = resolveForumTags(parent.availableTags, tags);
+      const apply = async () => {
+        try {
+          await thread.setAppliedTags(ids);
+        } catch (error) {
+          if (isMissingPermissions(error)) throw new Refusal(MISSING_MANAGE_THREADS);
+          throw error;
+        }
+      };
+      await runOnThread(thread, apply);
+      return ids.map((id) => toForumTag(parent.availableTags.find((tag) => tag.id === id)!));
+    },
+
+    async createForumTag(channelId, name, emoji) {
+      const forum = await fetchForum(channelId);
+      requirePermission(forum, PermissionFlagsBits.ManageChannels, MISSING_MANAGE_CHANNELS);
+      const tagName = requireForumTagName(name);
+      if (forum.availableTags.some((tag) => tag.name.toLowerCase() === tagName.toLowerCase())) {
+        throw new Refusal(`The forum already has a tag named "${tagName}".`);
+      }
+      if (forum.availableTags.length >= MAX_FORUM_AVAILABLE_TAGS) {
+        throw new Refusal(`A forum can have a maximum of ${MAX_FORUM_AVAILABLE_TAGS} tags.`);
+      }
+      const emojiData = emoji?.trim() ? forumTagEmoji(emoji.trim()) : undefined;
+      let updated;
+      try {
+        updated = await forum.setAvailableTags([
+          ...forum.availableTags.map((tag) => ({
+            id: tag.id,
+            name: tag.name,
+            moderated: tag.moderated,
+            emoji: tag.emoji,
+          })),
+          { name: tagName, ...(emojiData ? { emoji: emojiData } : {}) },
+        ]);
+      } catch (error) {
+        if (isMissingPermissions(error)) throw new Refusal(MISSING_MANAGE_CHANNELS);
+        throw error;
+      }
+      const created = updated.availableTags.find((tag) => tag.name === tagName);
+      if (!created) throw new Error("Discord did not return the new forum tag.");
+      return toForumTag(created);
+    },
+
     async listChannels() {
       const channels: ChannelSummary[] = [];
+      const seen = new Set<string>();
       for (const guild of client.guilds.cache.values()) {
         const me = guild.members.me;
         try {
@@ -133,12 +312,22 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
         } catch {
           // The bot cannot see the threads of this server.
         }
+        for (const channel of [...guild.channels.cache.values()]) {
+          if (channel.isThreadOnly()) {
+            try {
+              await addArchivedThreads(channel, new Map());
+            } catch {
+              // The bot cannot list archived posts of this forum.
+            }
+          }
+        }
         for (const channel of guild.channels.cache.values()) {
           const type = channelKind(channel);
-          if (!type || !me) continue;
+          if (!type || !me || seen.has(channel.id)) continue;
           if (!("permissionsFor" in channel)) continue;
           const perms = channel.permissionsFor(me);
           if (!perms?.has(PermissionFlagsBits.ViewChannel)) continue;
+          seen.add(channel.id);
           channels.push({
             id: channel.id,
             name: channel.name,
@@ -147,6 +336,7 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
             ...(channel.isThread() && channel.parentId
               ? { parentId: channel.parentId, ...(channel.parent?.name ? { parentName: channel.parent.name } : {}) }
               : {}),
+            ...(channel.isThread() && channel.archived ? { archived: true } : {}),
           });
         }
       }
@@ -186,6 +376,15 @@ async function sendParts(
   return messageIds;
 }
 
+async function fetchMessage(channel: { messages: { fetch: (id: string) => Promise<Message> } }, messageId: string) {
+  try {
+    return await channel.messages.fetch(messageId);
+  } catch (error) {
+    if (discordErrorCode(error) === UNKNOWN_MESSAGE) throw new Refusal(unknownMessage(messageId));
+    throw error;
+  }
+}
+
 /** Forum and media channels have posts (threads), not a linear message list. */
 async function readForumPosts(
   forum: ForumChannel | MediaChannel,
@@ -194,9 +393,28 @@ async function readForumPosts(
   const seen = new Map<string, ThreadChannel>();
   const active = await forum.threads.fetchActive();
   for (const thread of active.threads.values()) seen.set(thread.id, thread);
+  await addArchivedThreads(forum, seen);
 
-  // Discord pages archived threads by archive time, not by thread id. Walk pages until
-  // this tool page is complete, or until Discord has no more archived threads.
+  const threads = selectForumPage([...seen.values()], { limit, ...(before ? { before } : {}) });
+  const posts: DiscordMessage[] = [];
+  for (const thread of threads) {
+    const starter = await thread.fetchStarterMessage().catch(() => null);
+    const body = starter ? messageText(starter) : "";
+    posts.push({
+      id: thread.id,
+      authorId: starter?.author.id ?? thread.ownerId ?? "",
+      authorName: starter?.member?.displayName ?? starter?.author.displayName ?? "unknown",
+      text: body ? `${thread.name}\n${body}` : thread.name,
+      sentAt: thread.createdAt ?? starter?.createdAt ?? new Date(0),
+      threadId: thread.id,
+      threadName: thread.name,
+    });
+  }
+  return posts;
+}
+
+/** Discord pages archived threads by archive time, not by thread id. */
+async function addArchivedThreads(forum: ForumChannel | MediaChannel, seen: Map<string, ThreadChannel>): Promise<void> {
   let archiveBefore: Date | undefined;
   for (let page = 0; page < FORUM_ARCHIVED_MAX_PAGES; page++) {
     const archived = await forum.threads.fetchArchived({
@@ -217,28 +435,30 @@ async function readForumPosts(
     if (archiveBefore && oldestArchive.getTime() >= archiveBefore.getTime()) break;
     archiveBefore = oldestArchive;
   }
+}
 
-  const threads = selectForumPage([...seen.values()], { limit, ...(before ? { before } : {}) });
-  const posts: DiscordMessage[] = [];
-  for (const thread of threads) {
-    const starter = await thread.fetchStarterMessage().catch(() => null);
-    const body = starter ? messageText(starter) : "";
-    posts.push({
-      id: thread.id,
-      authorId: starter?.author.id ?? thread.ownerId ?? "",
-      authorName: starter?.member?.displayName ?? starter?.author.displayName ?? "unknown",
-      text: body ? `${thread.name}\n${body}` : thread.name,
-      sentAt: thread.createdAt ?? starter?.createdAt ?? new Date(0),
-      threadId: thread.id,
-      threadName: thread.name,
-    });
+function toForumTag(tag: { id: string; name: string; moderated: boolean; emoji: { id: string | null; name: string | null } | null }): ForumTag {
+  const emoji = tag.emoji?.id
+    ? `<:${tag.emoji.name ?? "tag"}:${tag.emoji.id}>`
+    : (tag.emoji?.name ?? undefined);
+  return { id: tag.id, name: tag.name, moderated: tag.moderated, ...(emoji ? { emoji } : {}) };
+}
+
+function forumTagEmoji(emoji: string): { id: string | null; name: string | null } {
+  const parsed = parseEmoji(emoji);
+  if (!parsed?.name) throw new Refusal(`"${emoji}" is not a Discord emoji. Use a Unicode emoji or a custom emoji of the form <:name:id>.`);
+  return { id: parsed.id ?? null, name: parsed.name };
+}
+
+function discordErrorCode(error: unknown): number | undefined {
+  if (typeof error === "object" && error !== null && "code" in error && typeof (error as { code: unknown }).code === "number") {
+    return (error as { code: number }).code;
   }
-  return posts;
 }
 
 /** Discord HTTP 50013: the bot role is missing a permission. */
 function isMissingPermissions(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "code" in error && (error as { code: unknown }).code === 50013;
+  return discordErrorCode(error) === MISSING_PERMISSIONS;
 }
 
 function channelKind(channel: Channel): ChannelKind | undefined {
@@ -281,4 +501,4 @@ export function messageText(message: Message): string {
   return [message.content, ...attachments, ...stickers].filter(Boolean).join("\n");
 }
 
-export { MISSING_MANAGE_MESSAGES };
+export { MISSING_MANAGE_CHANNELS, MISSING_MANAGE_MESSAGES, MISSING_MANAGE_THREADS, unknownMessage, unknownThread };

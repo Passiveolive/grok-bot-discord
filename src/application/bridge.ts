@@ -1,5 +1,5 @@
 import type { OriginMessage, Requester, Task } from "../domain/task";
-import type { Attachment, DiscordGateway, Routine, SendOptions, SendResult, TaskStore } from "./ports";
+import type { Attachment, DiscordGateway, Routine, SendOptions, SendResult, TaskStore, ThreadTagInput } from "./ports";
 
 export interface BridgeDependencies {
   discord: DiscordGateway;
@@ -148,6 +148,26 @@ export function createBridge(deps: BridgeDependencies) {
 
     async deleteMessage(channelId: string, messageId: string) {
       await deps.discord.deleteMessage(channelId, messageId);
+    },
+
+    async deleteThread(threadId: string) {
+      await deps.discord.deleteThread(threadId);
+    },
+
+    async setThreadArchived(threadId: string, archived: boolean, locked?: boolean) {
+      await deps.discord.setThreadArchived(threadId, archived, locked);
+    },
+
+    async listForumTags(channelId: string) {
+      return deps.discord.listForumTags(channelId);
+    },
+
+    async setThreadTags(threadId: string, tags: ThreadTagInput) {
+      return deps.discord.setThreadTags(threadId, tags);
+    },
+
+    async createForumTag(channelId: string, name: string, emoji?: string) {
+      return deps.discord.createForumTag(channelId, name, emoji);
     },
 
     async listChannels() {

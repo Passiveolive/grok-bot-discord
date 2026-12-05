@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { selectForumPage } from "../src/forum";
+import { Refusal } from "../src/application/bridge";
+import {
+  MAX_FORUM_APPLIED_TAGS,
+  requireForumTagName,
+  resolveForumTags,
+  selectForumPage,
+  withRestoredArchive,
+} from "../src/forum";
 
 const threads = ["10", "20", "30", "40", "50"].map((id) => ({ id }));
 
@@ -14,4 +21,90 @@ test("before is a thread id: the next page is the older posts, so paging does no
 test("compares snowflakes as integers, so a longer id is not sorted as text", () => {
   const mixed = [{ id: "9" }, { id: "10" }, { id: "8" }];
   expect(selectForumPage(mixed, { limit: 2 }).map((t) => t.id)).toEqual(["9", "10"]);
+});
+
+const tags = [
+  { id: "1", name: "bug" },
+  { id: "2", name: "feature" },
+  { id: "3", name: "duplicate" },
+  { id: "4", name: "docs" },
+  { id: "5", name: "urgent" },
+  { id: "6", name: "wontfix" },
+];
+
+test("resolves forum tags by id and by name, case-insensitive, and drops duplicates", () => {
+  expect(resolveForumTags(tags, { ids: ["1"], names: ["Feature", "bug"] })).toEqual(["1", "2"]);
+});
+
+test("an empty list of tags clears the post", () => {
+  expect(resolveForumTags(tags, { ids: [] })).toEqual([]);
+});
+
+test("refuses more than five tags on a forum post", () => {
+  expect(() => resolveForumTags(tags, { ids: ["1", "2", "3", "4", "5", "6"] })).toThrow(Refusal);
+  expect(() => resolveForumTags(tags, { ids: ["1", "2", "3", "4", "5", "6"] })).toThrow(
+    `A forum post can have a maximum of ${MAX_FORUM_APPLIED_TAGS} tags.`,
+  );
+});
+
+test("refuses an unknown tag id or name with a message Grok Bot can correct", () => {
+  expect(() => resolveForumTags(tags, { ids: ["nope"] })).toThrow('There is no forum tag with the ID "nope"');
+  expect(() => resolveForumTags(tags, { names: ["secret"] })).toThrow('There is no forum tag named "secret"');
+});
+
+test("refuses a tag update that sets neither ids nor names", () => {
+  expect(() => resolveForumTags(tags, {})).toThrow("Set tag_ids or tag_names");
+});
+
+test("refuses an empty or too-long forum tag name", () => {
+  expect(() => requireForumTagName("  ")).toThrow("A forum tag name must not be empty.");
+  expect(() => requireForumTagName("a".repeat(21))).toThrow("A forum tag name can have a maximum of 20 characters.");
+  expect(requireForumTagName("  bug  ")).toBe("bug");
+});
+
+test("unarchives a thread, does the action, then archives it again", async () => {
+  const events: string[] = [];
+  const thread = {
+    archived: true,
+    async setArchived(archived: boolean) {
+      events.push(archived ? "archive" : "unarchive");
+    },
+  };
+
+  const result = await withRestoredArchive(thread, async () => {
+    events.push("action");
+    return 42;
+  });
+
+  expect(result).toBe(42);
+  expect(events).toEqual(["unarchive", "action", "archive"]);
+});
+
+test("archives the thread again when the action fails", async () => {
+  const events: string[] = [];
+  const thread = {
+    archived: true,
+    async setArchived(archived: boolean) {
+      events.push(archived ? "archive" : "unarchive");
+    },
+  };
+
+  await expect(
+    withRestoredArchive(thread, async () => {
+      events.push("action");
+      throw new Error("nope");
+    }),
+  ).rejects.toThrow("nope");
+  expect(events).toEqual(["unarchive", "action", "archive"]);
+});
+
+test("does not change archive when the thread is active", async () => {
+  const thread = {
+    archived: false,
+    async setArchived() {
+      throw new Error("should not run");
+    },
+  };
+
+  await expect(withRestoredArchive(thread, async () => "ok")).resolves.toBe("ok");
 });

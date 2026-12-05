@@ -246,6 +246,27 @@ describe("delete a message", () => {
   });
 });
 
+describe("forum moderation", () => {
+  test("Grok Bot can delete a thread, archive it, list tags, set tags, and create a tag", async () => {
+    const { bridge, discord } = setup();
+    discord.forumTags.set("f1", [{ id: "1", name: "bug", moderated: false }]);
+    discord.threadForum.set("t9", "f1");
+
+    await bridge.deleteThread("t9");
+    await bridge.setThreadArchived("t9", true, true);
+    const tags = await bridge.listForumTags("f1");
+    const applied = await bridge.setThreadTags("t9", { names: ["bug"] });
+    const created = await bridge.createForumTag("f1", "feature");
+
+    expect(discord.deletedThreads).toEqual(["t9"]);
+    expect(discord.threadArchives).toEqual([{ threadId: "t9", archived: true, locked: true }]);
+    expect(tags).toEqual([{ id: "1", name: "bug", moderated: false }]);
+    expect(applied).toEqual([{ id: "1", name: "bug", moderated: false }]);
+    expect(created).toMatchObject({ name: "feature", moderated: false });
+    expect(discord.createdTags).toEqual([{ channelId: "f1", name: "feature" }]);
+  });
+});
+
 describe("start a thread", () => {
   test("Grok Bot can start a public thread from a message and write in it", async () => {
     const { bridge, discord } = setup();
