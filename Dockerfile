@@ -8,7 +8,6 @@ COPY src ./src
 COPY tsconfig.json ./
 
 RUN mkdir -p /app/data && chown bun:bun /app/data
-VOLUME ["/app/data"]
 EXPOSE 3000
 
 USER bun

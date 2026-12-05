@@ -297,6 +297,8 @@ Because of the Gateway WebSocket, **serverless is not a fit**: AWS Lambda, Googl
 - A small VPS (Hetzner, DigitalOcean, Linode, Oracle Cloud free tier, a home server)
 - Docker on any machine that stays on, with `--restart unless-stopped`
 
+On **Railway**, attach a volume at `/app/data` (do not use a Docker `VOLUME` line in the Dockerfile) and set `RAILWAY_RUN_UID=0` so the process can write the SQLite file.
+
 Give the process a public HTTPS URL for `/mcp` (the host's HTTPS proxy, Caddy, nginx, or a tunnel). Keep `DISCORD_TOKEN`, `MCP_TOKEN`, and the routine key in the host's secret store or an env file that is not in git. Mount a volume on `data/` so tasks survive a restart.
 
 **One executable file.** Bun is not necessary on the computer that operates the Bridge.
