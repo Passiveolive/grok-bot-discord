@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { createBridge } from "../src/application/bridge";
+import { createBridge, Refusal } from "../src/application/bridge";
 import { createBridges } from "../src/application/bridges";
 import { openTaskStore } from "../src/adapters/sqlite-task-store";
 import { startMcpServer } from "../src/adapters/mcp-server";
+import { MISSING_MANAGE_MESSAGES } from "../src/adapters/discord-gateway";
 import { FakeDiscord, FakeRoutine } from "./support/fakes";
 
 const TOKEN = "connector-token";
@@ -58,6 +59,7 @@ describe("Discord tools", () => {
     expect(tools.map((t) => t.name).sort()).toEqual([
       "add_reaction",
       "answer_task",
+      "delete_message",
       "list_channels",
       "read_messages",
       "send_message",
@@ -179,6 +181,96 @@ describe("read_messages", () => {
       { id: "m1", author: { id: "u1", name: "Ada" }, text: "Is the build green?", sent_at: "2026-11-14T09:00:00.000Z" },
       { id: "m2", author: { id: "u2", name: "Bob" }, text: "No, test 3 fails.", sent_at: "2026-11-14T09:01:00.000Z" },
     ]);
+  });
+
+  test("reads the page before a message id, so Grok Bot can page through history", async () => {
+    const { discord, url } = setup();
+    discord.history.set("c1", [
+      { id: "m1", authorId: "u1", authorName: "Ada", text: "old", sentAt: new Date("2026-11-14T09:00:00Z") },
+      { id: "m2", authorId: "u2", authorName: "Bob", text: "mid", sentAt: new Date("2026-11-14T09:01:00Z") },
+      { id: "m3", authorId: "u1", authorName: "Ada", text: "new", sentAt: new Date("2026-11-14T09:02:00Z") },
+    ]);
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "read_messages", arguments: { channel_id: "c1", limit: 2, before: "m3" } });
+
+    expect(JSON.parse(textOf(result))).toEqual([
+      { id: "m1", author: { id: "u1", name: "Ada" }, text: "old", sent_at: "2026-11-14T09:00:00.000Z" },
+      { id: "m2", author: { id: "u2", name: "Bob" }, text: "mid", sent_at: "2026-11-14T09:01:00.000Z" },
+    ]);
+  });
+
+  test("includes reply and thread fields when they are set, so Grok Bot can review a forum or a thread", async () => {
+    const { discord, url } = setup();
+    discord.history.set("t1", [
+      {
+        id: "m1",
+        authorId: "u1",
+        authorName: "Ada",
+        text: "Please add dark mode",
+        sentAt: new Date("2026-11-14T09:00:00Z"),
+        replyToId: "m0",
+        threadId: "t1",
+        threadName: "Dark mode",
+      },
+    ]);
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "read_messages", arguments: { channel_id: "t1" } });
+
+    expect(JSON.parse(textOf(result))).toEqual([
+      {
+        id: "m1",
+        author: { id: "u1", name: "Ada" },
+        text: "Please add dark mode",
+        sent_at: "2026-11-14T09:00:00.000Z",
+        reply_to_id: "m0",
+        thread_id: "t1",
+        thread_name: "Dark mode",
+      },
+    ]);
+  });
+});
+
+describe("delete_message", () => {
+  test("deletes a message", async () => {
+    const { discord, url } = setup();
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "delete_message", arguments: { channel_id: "c1", message_id: "m9" } });
+
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe("Deleted.");
+    expect(discord.deleted).toEqual([{ channelId: "c1", messageId: "m9" }]);
+  });
+
+  test("sends a clear error when the Bridge user cannot manage messages", async () => {
+    const { discord, url } = setup();
+    discord.deleteMessage = async () => {
+      throw new Refusal(MISSING_MANAGE_MESSAGES);
+    };
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "delete_message", arguments: { channel_id: "c1", message_id: "m9" } });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(MISSING_MANAGE_MESSAGES);
+  });
+});
+
+describe("start_thread", () => {
+  test("send_message can start a public thread from a message", async () => {
+    const { discord, url } = setup();
+    const client = await connect(url);
+
+    const result = await client.callTool({
+      name: "send_message",
+      arguments: { channel_id: "c1", text: "I can help.", reply_to: "m1", start_thread: "Password reset" },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe("Sent. Message IDs: 1000 Thread ID: 1001");
+    expect(discord.sent).toEqual([{ channelId: "c1", text: "I can help.", replyTo: "m1", startThread: "Password reset" }]);
   });
 });
 

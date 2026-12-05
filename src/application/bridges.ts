@@ -1,5 +1,5 @@
 import { mentions, Refusal, type Bridge, type Mention } from "./bridge";
-import type { Attachment, Router } from "./ports";
+import type { Attachment, ChannelSummary, Router, SendResult } from "./ports";
 
 /** The default maximum number of Tasks between bots in one Conversation. */
 export const MAX_BOT_STEPS = 10;
@@ -149,31 +149,46 @@ export function createBridges(bridges: Record<string, Bridge>, options: BridgesO
       }
     },
 
-    async answerTask(taskId: string, text: string, mention?: string[], files?: Attachment[]) {
+    async answerTask(
+      taskId: string,
+      text: string,
+      mention?: string[],
+      files?: Attachment[],
+      startThread?: string,
+    ): Promise<SendResult> {
       const owner = Object.values(bridges).find((bridge) => bridge.hasTask(taskId));
       if (!owner) throw new Refusal(`There is no task with the ID "${taskId}".`);
       const linked = linkMentions(text);
-      return owner.answerTask(taskId, linked, { mentionUserIds: userIdsOf(mention, linked), ...(files ? { files } : {}) });
+      return owner.answerTask(taskId, linked, {
+        mentionUserIds: userIdsOf(mention, linked),
+        ...(files ? { files } : {}),
+        ...(startThread ? { startThread } : {}),
+      });
     },
 
     async sendMessage(
       bot: string | undefined,
       channelId: string,
       text: string,
-      options: { replyTo?: string; mention?: string[]; files?: Attachment[] } = {},
-    ) {
+      options: { replyTo?: string; mention?: string[]; files?: Attachment[]; startThread?: string } = {},
+    ): Promise<SendResult> {
       const sender = this.bot(bot);
       const linked = linkMentions(text);
       return sender.sendMessage(channelId, linked, {
         ...(options.replyTo ? { replyTo: options.replyTo } : {}),
         mentionUserIds: userIdsOf(options.mention, linked),
         ...(options.files ? { files: options.files } : {}),
+        ...(options.startThread ? { startThread: options.startThread } : {}),
       });
+    },
+
+    async deleteMessage(bot: string | undefined, channelId: string, messageId: string) {
+      await this.bot(bot).deleteMessage(channelId, messageId);
     },
 
     /** Each channel one time, with the bots that can see it. */
     async listChannels() {
-      const channels = new Map<string, { id: string; name: string; guildName: string; bots: string[] }>();
+      const channels = new Map<string, ChannelSummary & { bots: string[] }>();
       for (const name of names) {
         for (const channel of await bridges[name]!.listChannels()) {
           const known = channels.get(channel.id) ?? { ...channel, bots: [] };

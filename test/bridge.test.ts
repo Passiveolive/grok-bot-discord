@@ -215,6 +215,68 @@ describe("update from version 0.2", () => {
   });
 });
 
+describe("listen-all Tasks", () => {
+  test("the Bridge does not add 👀 to a listened message, because the Grok Bot decides if it acts", async () => {
+    const { bridge, discord, routine } = setup();
+
+    await bridge.giveTask({ ...mention, listened: true });
+
+    expect(routine.handoffs[0]).toMatchObject({ listened: true, text: mention.text });
+    expect(discord.reactions).toEqual([]);
+  });
+
+  test("if the Handoff of a listened message fails, the Bridge shows no warning, because nobody asked the bot", async () => {
+    const { bridge, discord, routine } = setup();
+    routine.failWith = new Error("HTTP 401");
+
+    await bridge.giveTask({ ...mention, listened: true });
+
+    expect(discord.sent).toEqual([]);
+    expect(discord.reactions).toEqual([]);
+  });
+});
+
+describe("delete a message", () => {
+  test("Grok Bot can delete a message", async () => {
+    const { bridge, discord } = setup();
+
+    await bridge.deleteMessage("c1", "m9");
+
+    expect(discord.deleted).toEqual([{ channelId: "c1", messageId: "m9" }]);
+  });
+});
+
+describe("start a thread", () => {
+  test("Grok Bot can start a public thread from a message and write in it", async () => {
+    const { bridge, discord } = setup();
+
+    const result = await bridge.sendMessage("c1", "I can help here.", { replyTo: "m1", startThread: "Password reset" });
+
+    expect(discord.sent).toEqual([{ channelId: "c1", text: "I can help here.", replyTo: "m1", startThread: "Password reset" }]);
+    expect(result.threadId).toBe("1001");
+  });
+});
+
+describe("read messages with pagination", () => {
+  test("Grok Bot can read older messages with before, so it can page through a channel", async () => {
+    const { bridge, discord } = setup();
+    discord.history.set(
+      "c1",
+      Array.from({ length: 5 }, (_, i) => ({
+        id: `m${i}`,
+        authorId: "u1",
+        authorName: "Ada",
+        text: `message ${i}`,
+        sentAt: new Date(Date.UTC(2026, 10, 14, 0, i)),
+      })),
+    );
+
+    const page = await bridge.readMessages("c1", { limit: 2, before: "m3" });
+
+    expect(page.map((m) => m.id)).toEqual(["m1", "m2"]);
+  });
+});
+
 describe("the Conversation of a Task", () => {
   const earlier = [
     { id: "m0", authorId: "u2", authorName: "Bob", text: "Which product first?", sentAt: new Date("2026-11-14T11:58:00Z") },

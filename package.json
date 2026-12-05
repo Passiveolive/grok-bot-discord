@@ -1,6 +1,6 @@
 {
   "name": "grok-bot-discord",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Use Grok Bot in Discord. Give tasks to Grok Bot from Discord, and let Grok Bot read and answer in Discord. Not made by xAI.",
   "license": "MIT",
   "private": true,
