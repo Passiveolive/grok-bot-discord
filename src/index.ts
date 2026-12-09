@@ -196,6 +196,7 @@ bridges = createBridges(Object.fromEntries(started.map((s) => [s.name, s.bridge]
   maxBotSteps: config.maxBotSteps,
   maxBotConversationsPerHour: config.maxBotConversationsPerHour,
   displayNames: Object.fromEntries(started.map((s) => [s.name, s.displayNames])),
+  ...(config.dmAllowedUserIds ? { dmAllowedUserIds: config.dmAllowedUserIds } : {}),
 });
 const mcp = startMcpServer({
   bridges,
@@ -204,6 +205,9 @@ const mcp = startMcpServer({
   hostname: config.mcpHost,
 });
 console.log(`The Discord tools for Grok Bot are at ${mcp.url}.`);
+if (config.dmAllowedUserIds?.length) {
+  console.log(`Direct messages (send_dm, read_dm) are allowed to ${config.dmAllowedUserIds.length} user ID(s).`);
+}
 if (config.router) {
   const where = config.router.channels === "all" ? "all channels" : `these channels: ${config.router.channels.join(", ")}`;
   console.log(`The router sends messages that mention no bot to the bots that they concern, in ${where}.`);

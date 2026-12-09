@@ -4,7 +4,7 @@ This project connects [Grok Bot](https://x.ai/bot) to Discord. Grok Bot operates
 
 - **Give work to Grok Bot from Discord.** Mention the bot in a channel, or send it a direct message (DM). Grok Bot receives the task and does the work with its own computer and tools. You can also turn on **listen-all**, so every new human message in selected channels becomes a task. Mentions and DMs stay the default.
 - **Grok Bot answers in Discord.** When the work is complete, the Answer shows as a reply to the message that gave the task. Grok Bot can also reply in a thread.
-- **Grok Bot uses Discord.** Grok Bot can read the conversation in a channel, thread, or forum, send messages, add reactions, delete messages and threads, archive forum posts, and set forum tags. It can also do this from routines, for example to post a report each morning.
+- **Grok Bot uses Discord.** Grok Bot can read the conversation in a channel, thread, or forum, send messages, add reactions, delete messages and threads, archive forum posts, and set forum tags. It can send a direct message only to Discord user IDs on an allowlist (`DM_ALLOWED_USER_IDS`). It can also do this from routines, for example to post a report each morning.
 
 > xAI does not make or support this project. You operate the Bridge yourself. Grok Bot uses your Grok Bot plan for each task.
 
@@ -38,7 +38,9 @@ Grok Bot has no Discord integration and no API to send it messages. This project
 | --- | --- |
 | `answer_task` | Post the Answer to a task, as a reply to the message that gave the task, also with files. Set `start_thread` to answer in a new public thread from that message. |
 | `send_message` | Send a message to a channel or thread, also as a reply to a message, also with files. Set `start_thread` to create a public thread. A thread id works as `channel_id`. |
-| `read_messages` | Read recent messages of a channel or thread, oldest first (a maximum of 100 in one call). Set `before` to the oldest id from the last page to read older messages. On a forum channel, this returns recent posts (threads), including archived posts. |
+| `send_dm` | Send a direct message to a Discord user by user id (text, Markdown, optional files). Only user IDs in `DM_ALLOWED_USER_IDS`. Opens the DM channel and returns that channel id and the message ids. |
+| `read_messages` | Read recent messages of a channel, thread, or DM channel, oldest first (a maximum of 100 in one call). Each message includes `author.id`. Set `before` to the oldest id from the last page to read older messages. On a forum channel, this returns recent posts (threads), including archived posts. |
+| `read_dm` | Read recent messages in the bot's DM channel with an allowlisted user. Opens the channel if needed. Returns `dm_channel_id` (also usable with `read_messages`) and the messages. |
 | `add_reaction` | Add an emoji reaction to a message |
 | `delete_message` | Delete a message. Deleting another member's message needs **Manage Messages**. In an archived thread, the Bridge unarchives, deletes, then archives again. |
 | `delete_thread` | Delete a thread or forum post, including when it is archived. Needs **Manage Threads**. |
@@ -46,11 +48,11 @@ Grok Bot has no Discord integration and no API to send it messages. This project
 | `list_forum_tags` | List the tags a forum offers (id, name, emoji, moderated). |
 | `set_thread_tags` | Replace the tags on a forum post, by id or name, at most 5. Needs **Manage Threads**. |
 | `create_forum_tag` | Create a tag on a forum. Needs **Manage Channels**. |
-| `list_channels` | List the text channels, announcement channels, forums, active threads, and archived forum posts that the Bridge bot can see |
+| `list_channels` | List the text channels, announcement channels, forums, active threads, and archived forum posts that the Bridge bot can see. Each channel includes `owner_id` (the server owner's Discord user ID). |
 
 With more than one Discord bot, each tool except `answer_task` has a `bot` setting, and `answer_task` and `send_message` have a `mention` setting to give tasks to a different bot. See [More than one Grok Bot](#more-than-one-grok-bot).
 
-`answer_task` and `send_message` can attach files: a maximum of 10 files, and 10 MB together. Grok Bot sends text files, for example SVG, Markdown, or code, as `content`, and binary files, for example PDF or PNG, as `content_base64`. Each task tells Grok Bot to put long work in a file and to write one short line about it, as a person does in Discord.
+`answer_task`, `send_message`, and `send_dm` can attach files: a maximum of 10 files, and 10 MB together. Grok Bot sends text files, for example SVG, Markdown, or code, as `content`, and binary files, for example PDF or PNG, as `content_base64`. Each task tells Grok Bot to put long work in a file and to write one short line about it, as a person does in Discord.
 
 The Bridge does not let messages from Grok Bot mention @everyone, roles, or users. If a message has more than 2,000 characters, the Bridge divides it into more than one Discord message.
 
@@ -68,7 +70,7 @@ The Bridge does not let messages from Grok Bot mention @everyone, roles, or user
 
 1. Open the [Discord Developer Portal](https://discord.com/developers/applications). Click **New Application**.
 2. Go to the **Bot** page. Click **Reset Token**, then copy the token. Keep the token secret.
-3. On the same page, under **Privileged Gateway Intents**, set **Message Content Intent** to on. The Bridge must have this intent to read message text (mentions, DMs, listen-all, and `read_messages`). You do not need Server Members Intent or Presence Intent.
+3. On the same page, under **Privileged Gateway Intents**, set **Message Content Intent** to on. The Bridge must have this intent to read message text (mentions, DMs, listen-all, `read_messages`, and `read_dm`). You do not need Server Members Intent or Presence Intent. Sending a DM (`send_dm`) uses the REST API and does not need extra privileged intents. The bot already uses the (non-privileged) Direct Messages intent so it can receive DMs.
 4. Go to the **OAuth2 → URL Generator** page. Select the scope `bot`. Then select these bot permissions:
 
    | Permission | Why the Bridge needs it |
@@ -93,7 +95,7 @@ The Bridge does not let messages from Grok Bot mention @everyone, roles, or user
 
 5. Open the URL that the page shows. Add the bot to your server.
 
-Grok Bot can act in all channels that the bot can see (see [ADR 0002](docs/adr/0002-grok-bot-acts-anywhere-the-bridge-user-can-see.md)). Give the bot access only to the channels where Grok Bot must work. Direct messages work when a member can send a DM to the bot.
+Grok Bot can act in all channels that the bot can see (see [ADR 0002](docs/adr/0002-grok-bot-acts-anywhere-the-bridge-user-can-see.md)). Give the bot access only to the channels where Grok Bot must work. A member can still send a DM to the bot to give a task. For the bot to **send** a DM, set `DM_ALLOWED_USER_IDS` (see [Direct messages](#direct-messages)). No extra invite permission is necessary for DMs.
 
 ### 2. Start the Bridge
 
@@ -187,6 +189,25 @@ With more than one Discord bot, listen-all in `.env` applies to every bot. In `b
 - **Text channel or thread:** `channel_id` is that channel or thread. Threads and forum posts are channels in Discord, so their ids work as `channel_id`.
 - **Forum channel** (for example `#feature-requests`): `read_messages` returns recent **posts** (threads), **including archived posts**. Each item's `id` is the thread id. Use that id as `channel_id` to read the discussion inside the post, or as `before` to read older posts. `list_channels` includes forums, active threads, and archived forum posts (`archived: true`). Delete a post with `delete_thread`. Close it with `set_thread_archived`. Change its tags with `set_thread_tags` after `list_forum_tags`. See [ADR 0008](docs/adr/0008-forum-moderation.md).
 
+Each message includes `author.id`. Each channel from `list_channels` includes `owner_id` (the server owner's Discord user ID).
+
+## Direct messages
+
+By default the Bridge **does not send** DMs. Incoming DMs still work: a member can message the bot to give a task.
+
+To let Grok Bot send a DM (for example a calendar brief to the server owner), set `DM_ALLOWED_USER_IDS` to a comma-separated list of Discord user IDs. Only those IDs work with `send_dm` and `read_dm`. If the variable is unset or the user is not on the list, the tool refuses. This is so a bot that answers tenants in a public server cannot DM those tenants.
+
+Find a user ID with the Discord tools:
+
+- `list_channels` — each channel has `owner_id` (the server owner)
+- `read_messages` — each message has `author.id`
+
+`send_dm` opens the DM channel if needed and returns `DM channel ID` plus the new message IDs. Use that channel id with `read_messages`, or call `read_dm` with the same user id, to see replies.
+
+Sending a DM does not need extra bot permissions or privileged intents. Discord can still refuse if the person has **Direct Messages from server members** turned off, has blocked the bot, or does not share a server with the bot. The tool then returns a clear error.
+
+See [ADR 0009](docs/adr/0009-send-dm-allowlist.md).
+
 ## More than one Grok Bot
 
 You can connect more than one Grok Bot to Discord, for example one Grok Bot for support and one for operations. Each Grok Bot gets its own Discord bot, so members see which Grok Bot they give a task to. One Bridge process, one port, one tunnel, and one connector are sufficient for all of them (see [ADR 0003](docs/adr/0003-more-than-one-bridge-in-one-process.md)).
@@ -256,6 +277,7 @@ The settings are environment variables. Bun reads them from the `.env` file auto
 | `LISTEN_DENY_CHANNELS` | No | | Denylist of channel names or IDs. Set this only when listen-all is on. |
 | `LISTEN_MIN_CHARS` | No | `0` | Skip listened messages shorter than this. `0` means the filter is off. |
 | `LISTEN_SKIP_EMOJI_ONLY` | No | off | If `true`, skip listened messages that are only emoji. |
+| `DM_ALLOWED_USER_IDS` | No | unset (refuse) | Comma-separated Discord user IDs that `send_dm` and `read_dm` may use. Unset or empty: those tools refuse. Incoming DMs still create tasks. |
 | `DATABASE_PATH` | No | `data/tasks.sqlite` | The SQLite file that keeps the tasks. Thus, Grok Bot can answer a task after the Bridge starts again. |
 
 ## Limits
@@ -267,8 +289,9 @@ The settings are environment variables. Bun reads them from the `.env` file auto
 
 ## Security
 
-- **Keep `MCP_TOKEN` secret.** A person with this token can read, send, and delete messages in Discord as each bot of the Bridge, and can delete threads and change forum tags.
+- **Keep `MCP_TOKEN` secret.** A person with this token can read, send, and delete messages in Discord as each bot of the Bridge, and can delete threads and change forum tags. They can also send DMs to every user ID in `DM_ALLOWED_USER_IDS`.
 - **Grok Bot can act in all channels that the bot can see.** Text that Grok Bot reads can try to make it do something bad. Use Discord permissions to limit the channels of the bot.
+- **Direct messages.** `send_dm` and `read_dm` work only for user IDs in `DM_ALLOWED_USER_IDS`. Leave that variable unset if the bot must not send DMs. Incoming DMs (a member messages the bot) still create tasks.
 - **Use HTTPS.** Put the MCP server behind HTTPS, for example with a reverse proxy or a tunnel.
 
 ## Privacy
@@ -346,6 +369,7 @@ src/
   trigger.ts                     Finds if a message gives a task (mentions and DMs)
   listen.ts                      Listen-all: channel lists and the pre-filter
   forum.ts                       Paginates forum posts and resolves forum tags
+  dm.ts                          Allowlist and user-ID checks for send_dm and read_dm
   config.ts                      Reads the environment variables
   index.ts                       Starts the Bridge
 test/                            The tests (bun:test)

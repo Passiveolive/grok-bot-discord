@@ -1,5 +1,6 @@
+import { requireDmAllowed } from "../dm";
 import { mentions, Refusal, type Bridge, type Mention } from "./bridge";
-import type { Attachment, ChannelSummary, Router, SendResult, ThreadTagInput } from "./ports";
+import type { Attachment, ChannelSummary, DmSendResult, Router, SendResult, ThreadTagInput } from "./ports";
 
 /** The default maximum number of Tasks between bots in one Conversation. */
 export const MAX_BOT_STEPS = 10;
@@ -26,6 +27,11 @@ export interface BridgesOptions {
   log?: (message: string, error: unknown) => void;
   /** More names of the bot of each Bridge, for example its Discord display name. Grok Bot can write "@name" with them. */
   displayNames?: Record<string, string[]>;
+  /**
+   * Discord user IDs that send_dm and read_dm may use.
+   * Empty or omitted: those tools refuse. The same bot must not DM tenants of a public server.
+   */
+  dmAllowedUserIds?: string[];
 }
 
 /**
@@ -180,6 +186,21 @@ export function createBridges(bridges: Record<string, Bridge>, options: BridgesO
         ...(options.files ? { files: options.files } : {}),
         ...(options.startThread ? { startThread: options.startThread } : {}),
       });
+    },
+
+    async sendDm(
+      bot: string | undefined,
+      userId: string,
+      text: string,
+      files?: Attachment[],
+    ): Promise<DmSendResult> {
+      const id = requireDmAllowed(userId, options.dmAllowedUserIds ?? []);
+      return this.bot(bot).sendDm(id, text, files ? { files } : {});
+    },
+
+    async readDm(bot: string | undefined, userId: string, read: { limit: number; before?: string }) {
+      const id = requireDmAllowed(userId, options.dmAllowedUserIds ?? []);
+      return this.bot(bot).readDm(id, read);
     },
 
     async deleteMessage(bot: string | undefined, channelId: string, messageId: string) {

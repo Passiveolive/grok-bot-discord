@@ -65,6 +65,23 @@ test.each(["-1", "two", "1.5"])("gives an error for MAX_BOT_STEPS=%p", (value) =
   expect(() => loadConfig({ ...required, MAX_BOT_STEPS: value })).toThrow("MAX_BOT_STEPS");
 });
 
+describe("DM_ALLOWED_USER_IDS", () => {
+  test("is off when the variable is not set, so the Bridge cannot DM anyone", () => {
+    expect(loadConfig(required).dmAllowedUserIds).toBeUndefined();
+  });
+
+  test("reads the allowlist of Discord user IDs", () => {
+    expect(loadConfig({ ...required, DM_ALLOWED_USER_IDS: " 123456789012345678, 987654321098765432 " }).dmAllowedUserIds).toEqual([
+      "123456789012345678",
+      "987654321098765432",
+    ]);
+  });
+
+  test("gives an error when an entry is not a user ID", () => {
+    expect(() => loadConfig({ ...required, DM_ALLOWED_USER_IDS: "Ben" })).toThrow("DM_ALLOWED_USER_IDS");
+  });
+});
+
 test("uses MAX_BOT_CONVERSATIONS_PER_HOUR as the maximum number of conversations that bots can start in one hour", () => {
   expect(loadConfig({ ...required, MAX_BOT_CONVERSATIONS_PER_HOUR: "3" }).maxBotConversationsPerHour).toBe(3);
   expect(() => loadConfig({ ...required, MAX_BOT_CONVERSATIONS_PER_HOUR: "-2" })).toThrow("MAX_BOT_CONVERSATIONS_PER_HOUR");

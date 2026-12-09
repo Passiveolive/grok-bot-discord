@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { parseDmAllowedUserIds } from "./dm";
 
 /** The settings of one Bridge: one Discord bot and its Grok Bot routine. */
 export interface BridgeConfig {
@@ -31,6 +32,11 @@ export interface Config {
   router?: RouterConfig;
   /** Not set when listen-all is off. Each Bridge can turn it off or override it. */
   listenAll?: ListenAllConfig;
+  /**
+   * Discord user IDs that `send_dm` and `read_dm` may use.
+   * Not set: those tools refuse. Incoming DMs (a member messages the bot) still work as tasks.
+   */
+  dmAllowedUserIds?: string[];
 }
 
 /** The router sends messages that mention no bot to the bots that they concern. */
@@ -115,6 +121,7 @@ export function loadConfig(
     : undefined;
 
   const listenAll = readListenAll(env);
+  const dmAllowedUserIds = parseDmAllowedUserIds(value("DM_ALLOWED_USER_IDS"));
 
   return {
     bridges: bridges.map((bridge) => withListenAll(bridge, listenAll || undefined)),
@@ -126,6 +133,7 @@ export function loadConfig(
     maxBotConversationsPerHour,
     ...(router ? { router } : {}),
     ...(listenAll ? { listenAll } : {}),
+    ...(dmAllowedUserIds.length > 0 ? { dmAllowedUserIds } : {}),
   };
 }
 

@@ -30,9 +30,52 @@ import { splitMessage } from "../split";
 const allowedMentions = (users: string[] = []) => ({ parse: [] as never[], users, repliedUser: true });
 
 const UNKNOWN_CHANNEL = 10003;
+const UNKNOWN_USER = 10013;
 const UNKNOWN_MESSAGE = 10008;
+const OPENING_DMS_TOO_FAST = 40003;
+const MISSING_ACCESS = 50001;
+const CANNOT_SEND_TO_USER = 50007;
+const INVALID_RECIPIENTS = 50033;
 const MISSING_PERMISSIONS = 50013;
 const INVALID_ON_ARCHIVED_THREAD = 50083;
+const CANNOT_SEND_NO_MUTUAL_GUILD = 50278;
+
+export const DM_REFUSED =
+  "Discord refused this direct message. The user may have Direct Messages from server members turned off, they may have blocked the bot, or they may not share a server with the bot.";
+export const DM_NO_MUTUAL_SERVER =
+  "Discord refused this direct message because the user does not share a server with the Bridge user. Add the bot to a server the user is in, then try again.";
+export const DM_TOO_FAST =
+  "Discord refused to open this direct message because the bot opened DMs too fast. Wait a moment, then try again.";
+export const DM_INVALID_RECIPIENT =
+  "Discord refused this direct message. The user ID is not a valid recipient.";
+export const DM_MISSING_ACCESS =
+  "Discord refused this direct message (missing access). The user may have blocked the bot, or the bot cannot open this DM.";
+export const DM_TO_SELF = "The Bridge cannot open a direct message with itself.";
+export const DM_TO_BOT = "The Bridge cannot open a direct message with a bot.";
+
+const unknownUser = (id: string) =>
+  `There is no Discord user with the ID "${id}". Each message from read_messages has author.id. Each channel from list_channels has owner_id (the server owner).`;
+
+/** Maps a Discord API error from a DM action to a Refusal Grok Bot can correct. */
+export function refusalFromDiscordDm(error: unknown, userId: string): Refusal | undefined {
+  const code = discordErrorCode(error);
+  switch (code) {
+    case UNKNOWN_USER:
+      return new Refusal(unknownUser(userId));
+    case CANNOT_SEND_TO_USER:
+      return new Refusal(DM_REFUSED);
+    case CANNOT_SEND_NO_MUTUAL_GUILD:
+      return new Refusal(DM_NO_MUTUAL_SERVER);
+    case OPENING_DMS_TOO_FAST:
+      return new Refusal(DM_TOO_FAST);
+    case INVALID_RECIPIENTS:
+      return new Refusal(DM_INVALID_RECIPIENT);
+    case MISSING_ACCESS:
+      return new Refusal(DM_MISSING_ACCESS);
+    default:
+      return undefined;
+  }
+}
 
 const MISSING_MANAGE_MESSAGES =
   "The Bridge user does not have the Manage Messages permission in this channel, so it cannot delete another member's message. Grant Manage Messages to the bot, then try again. The bot can delete its own messages without that permission.";
@@ -149,30 +192,55 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
 
       const files = (options?.files ?? []).map((f) => ({ attachment: Buffer.from(f.data), name: f.name }));
       const parts = text.trim() ? splitMessage(text) : [""];
+      const recipientId = channel.isDMBased() && "recipientId" in channel ? channel.recipientId : undefined;
 
-      if (options?.startThread && options.replyTo) {
-        if (!channel.isTextBased() || !("messages" in channel) || !("threads" in channel)) {
-          throw new Refusal("The Bridge user can start a thread only from a message in a text channel.");
+      try {
+        if (options?.startThread && options.replyTo) {
+          if (!channel.isTextBased() || !("messages" in channel) || !("threads" in channel)) {
+            throw new Refusal("The Bridge user can start a thread only from a message in a text channel.");
+          }
+          const starter = await channel.messages.fetch(options.replyTo);
+          const thread = await starter.startThread({ name: options.startThread });
+          const messageIds = await sendParts(thread, parts, files, undefined, options?.mentionUserIds);
+          return { messageIds, threadId: thread.id };
         }
-        const starter = await channel.messages.fetch(options.replyTo);
-        const thread = await starter.startThread({ name: options.startThread });
-        const messageIds = await sendParts(thread, parts, files, undefined, options?.mentionUserIds);
-        return { messageIds, threadId: thread.id };
-      }
 
-      if (!options?.startThread) {
-        return { messageIds: await sendParts(channel, parts, files, options?.replyTo, options?.mentionUserIds) };
-      }
+        if (!options?.startThread) {
+          return { messageIds: await sendParts(channel, parts, files, options?.replyTo, options?.mentionUserIds) };
+        }
 
-      // Start the thread from the first part in the parent channel. Later parts and files go in the thread.
-      const [firstPart, ...rest] = parts;
-      const parentFiles = rest.length === 0 ? files : [];
-      const parentIds = await sendParts(channel, [firstPart ?? ""], parentFiles, options?.replyTo, options?.mentionUserIds);
-      const first = await channel.messages.fetch(parentIds[0]!);
-      const thread = await first.startThread({ name: options.startThread });
-      if (rest.length === 0) return { messageIds: parentIds, threadId: thread.id };
-      const threadIds = await sendParts(thread, rest, files, undefined, options?.mentionUserIds);
-      return { messageIds: [...parentIds, ...threadIds], threadId: thread.id };
+        // Start the thread from the first part in the parent channel. Later parts and files go in the thread.
+        const [firstPart, ...rest] = parts;
+        const parentFiles = rest.length === 0 ? files : [];
+        const parentIds = await sendParts(channel, [firstPart ?? ""], parentFiles, options?.replyTo, options?.mentionUserIds);
+        const first = await channel.messages.fetch(parentIds[0]!);
+        const thread = await first.startThread({ name: options.startThread });
+        if (rest.length === 0) return { messageIds: parentIds, threadId: thread.id };
+        const threadIds = await sendParts(thread, rest, files, undefined, options?.mentionUserIds);
+        return { messageIds: [...parentIds, ...threadIds], threadId: thread.id };
+      } catch (error) {
+        if (error instanceof Refusal) throw error;
+        if (recipientId) {
+          const refusal = refusalFromDiscordDm(error, recipientId);
+          if (refusal) throw refusal;
+        }
+        throw error;
+      }
+    },
+
+    async createDm(userId) {
+      if (userId === client.user.id) throw new Refusal(DM_TO_SELF);
+      try {
+        const user = await client.users.fetch(userId);
+        if (user.bot) throw new Refusal(DM_TO_BOT);
+        const channel = await user.createDM();
+        return { channelId: channel.id };
+      } catch (error) {
+        if (error instanceof Refusal) throw error;
+        const refusal = refusalFromDiscordDm(error, userId);
+        if (refusal) throw refusal;
+        throw error;
+      }
     },
 
     async readMessages(channelId, { limit, before }) {
@@ -374,6 +442,8 @@ export function createDiscordGateway(client: Client<true>): DiscordGateway {
             id: channel.id,
             name: channel.name,
             guildName: guild.name,
+            guildId: guild.id,
+            ownerId: guild.ownerId,
             type,
             ...(channel.isThread() && channel.parentId
               ? { parentId: channel.parentId, ...(channel.parent?.name ? { parentName: channel.parent.name } : {}) }
@@ -543,4 +613,4 @@ export function messageText(message: Message): string {
   return [message.content, ...attachments, ...stickers].filter(Boolean).join("\n");
 }
 
-export { MISSING_MANAGE_CHANNELS, MISSING_MANAGE_MESSAGES, MISSING_MANAGE_THREADS, unknownMessage, unknownThread };
+export { MISSING_MANAGE_CHANNELS, MISSING_MANAGE_MESSAGES, MISSING_MANAGE_THREADS, unknownMessage, unknownThread, unknownUser };

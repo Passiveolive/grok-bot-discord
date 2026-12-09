@@ -21,6 +21,10 @@ export interface ChannelSummary {
   id: string;
   name: string;
   guildName: string;
+  /** The Discord server ID. */
+  guildId?: string;
+  /** The Discord user ID of the server owner. */
+  ownerId?: string;
   type?: ChannelKind;
   parentId?: string;
   parentName?: string;
@@ -62,9 +66,16 @@ export interface SendResult {
   threadId?: string;
 }
 
+/** The result of sending a direct message, including the DM channel so Grok Bot can read replies. */
+export interface DmSendResult extends SendResult {
+  channelId: string;
+}
+
 /** The actions that the Bridge does in Discord. */
 export interface DiscordGateway {
   sendMessage(channelId: string, text: string, options?: SendOptions): Promise<SendResult>;
+  /** Open (or fetch) the DM channel with this user. Does not send a message. */
+  createDm(userId: string): Promise<{ channelId: string }>;
   readMessages(channelId: string, options: { limit: number; before?: string }): Promise<DiscordMessage[]>;
   /** The messages that a message replies to, one after the other, oldest first. Not the message itself. */
   readReplyChain(channelId: string, messageId: string, limit: number): Promise<DiscordMessage[]>;
