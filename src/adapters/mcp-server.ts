@@ -80,6 +80,33 @@ function sentReport({ messageIds, threadId }: { messageIds: string[]; threadId?:
   return threadId ? `${sent} Thread ID: ${threadId}` : sent;
 }
 
+function sentDmReport({ messageIds, channelId }: { messageIds: string[]; channelId: string }): string {
+  return `Sent. DM channel ID: ${channelId} Message IDs: ${messageIds.join(", ")}`;
+}
+
+function jsonMessage(m: {
+  id: string;
+  authorId: string;
+  authorName: string;
+  text: string;
+  sentAt: Date;
+  isBot?: boolean;
+  replyToId?: string;
+  threadId?: string;
+  threadName?: string;
+}) {
+  return {
+    id: m.id,
+    author: { id: m.authorId, name: m.authorName },
+    text: m.text,
+    sent_at: m.sentAt.toISOString(),
+    ...(m.isBot ? { is_bot: true } : {}),
+    ...(m.replyToId ? { reply_to_id: m.replyToId } : {}),
+    ...(m.threadId ? { thread_id: m.threadId } : {}),
+    ...(m.threadName ? { thread_name: m.threadName } : {}),
+  };
+}
+
 function createDiscordTools(bridges: Bridges): McpServer {
   const mcp = new McpServer({ name: "discord-bridge", version: "0.4.0" });
   const several = bridges.names.length > 1;
@@ -162,13 +189,32 @@ function createDiscordTools(bridges: Bridges): McpServer {
       }),
   );
   mcp.registerTool(
+    "send_dm",
+    {
+      description:
+        "Send a direct message to a Discord user by user id. Only user IDs on DM_ALLOWED_USER_IDS work; other members cannot be DMed. Use list_channels (owner_id) or read_messages (author.id) to find a user id. Returns the DM channel id (for read_messages or read_dm) and the new message ids. You can use Discord Markdown and attach files, as with send_message.",
+      inputSchema: {
+        bot,
+        user_id: z
+          .string()
+          .describe(
+            "The Discord user ID to DM. Use list_channels (owner_id) or read_messages (author.id). Not a username.",
+          ),
+        text: z.string().describe("The message. You can use Discord Markdown."),
+        files,
+      },
+    },
+    ({ bot: name, user_id, text, files: input }) =>
+      run(async () => sentDmReport(await bridges.sendDm(name, user_id, text, toAttachments(input)))),
+  );
+  mcp.registerTool(
     "read_messages",
     {
       description:
-        "Read recent messages of a Discord channel or thread, oldest first. Discord returns a maximum of 100 messages per call. If you receive as many messages as the limit, call again with before set to the id of the oldest message to read the next older page. On a forum channel, this returns recent posts (threads), including archived posts: each item's id is the thread id. Use that id as channel_id to read the discussion in the post, or as before to read older posts.",
+        "Read recent messages of a Discord channel or thread, oldest first. Discord returns a maximum of 100 messages per call. If you receive as many messages as the limit, call again with before set to the id of the oldest message to read the next older page. On a forum channel, this returns recent posts (threads), including archived posts: each item's id is the thread id. Use that id as channel_id to read the discussion in the post, or as before to read older posts. A DM channel id from send_dm or read_dm also works. Each message includes author.id.",
       inputSchema: {
         bot,
-        channel_id: z.string().describe("The ID of the channel, thread, or forum."),
+        channel_id: z.string().describe("The ID of the channel, thread, forum, or DM channel from send_dm or read_dm."),
         limit: z.number().int().optional().describe("The number of messages, from 1 to 100. The default is 20."),
         before: z
           .string()
@@ -179,18 +225,33 @@ function createDiscordTools(bridges: Bridges): McpServer {
     ({ bot: name, channel_id, limit, before }) =>
       run(async () => {
         const messages = await bridges.bot(name).readMessages(channel_id, { limit: limit ?? 20, ...(before ? { before } : {}) });
-        return JSON.stringify(
-          messages.map((m) => ({
-            id: m.id,
-            author: { id: m.authorId, name: m.authorName },
-            text: m.text,
-            sent_at: m.sentAt.toISOString(),
-            ...(m.isBot ? { is_bot: true } : {}),
-            ...(m.replyToId ? { reply_to_id: m.replyToId } : {}),
-            ...(m.threadId ? { thread_id: m.threadId } : {}),
-            ...(m.threadName ? { thread_name: m.threadName } : {}),
-          })),
-        );
+        return JSON.stringify(messages.map(jsonMessage));
+      }),
+  );
+  mcp.registerTool(
+    "read_dm",
+    {
+      description:
+        "Read recent messages in the bot's direct-message channel with a user, oldest first. Only user IDs on DM_ALLOWED_USER_IDS work. Opens the DM channel if needed, and returns dm_channel_id (you can also pass that id to read_messages) and the messages. Use this to see replies after send_dm.",
+      inputSchema: {
+        bot,
+        user_id: z
+          .string()
+          .describe("The Discord user ID. Must be on DM_ALLOWED_USER_IDS. Use list_channels (owner_id) or read_messages (author.id)."),
+        limit: z.number().int().optional().describe("The number of messages, from 1 to 100. The default is 20."),
+        before: z
+          .string()
+          .optional()
+          .describe("Read only the messages older than this ID. Use the oldest id from the previous page."),
+      },
+    },
+    ({ bot: name, user_id, limit, before }) =>
+      run(async () => {
+        const { channelId, messages } = await bridges.readDm(name, user_id, {
+          limit: limit ?? 20,
+          ...(before ? { before } : {}),
+        });
+        return JSON.stringify({ dm_channel_id: channelId, messages: messages.map(jsonMessage) });
       }),
   );
   mcp.registerTool(
@@ -347,7 +408,7 @@ function createDiscordTools(bridges: Bridges): McpServer {
     "list_channels",
     {
       description:
-        "List the Discord text channels, announcement channels, forums, active threads, and archived forum posts where you can read and send messages, and the bots that can see each channel. Archived threads have archived: true. To read older forum posts, use read_messages on the forum channel_id.",
+        "List the Discord text channels, announcement channels, forums, active threads, and archived forum posts where you can read and send messages, and the bots that can see each channel. Each channel includes server_id and owner_id (the server owner's Discord user ID). Archived threads have archived: true. To read older forum posts, use read_messages on the forum channel_id.",
     },
     () =>
       run(async () =>
@@ -357,6 +418,8 @@ function createDiscordTools(bridges: Bridges): McpServer {
             name: c.name,
             server: c.guildName,
             bots: c.bots,
+            ...(c.guildId ? { server_id: c.guildId } : {}),
+            ...(c.ownerId ? { owner_id: c.ownerId } : {}),
             ...(c.type ? { type: c.type } : {}),
             ...(c.parentId ? { parent_id: c.parentId } : {}),
             ...(c.parentName ? { parent_name: c.parentName } : {}),

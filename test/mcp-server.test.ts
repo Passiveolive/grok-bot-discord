@@ -5,7 +5,13 @@ import { createBridge, Refusal } from "../src/application/bridge";
 import { createBridges } from "../src/application/bridges";
 import { openTaskStore } from "../src/adapters/sqlite-task-store";
 import { startMcpServer } from "../src/adapters/mcp-server";
-import { MISSING_MANAGE_MESSAGES, MISSING_MANAGE_THREADS, unknownMessage, unknownThread } from "../src/adapters/discord-gateway";
+import {
+  DM_REFUSED,
+  MISSING_MANAGE_MESSAGES,
+  MISSING_MANAGE_THREADS,
+  unknownMessage,
+  unknownThread,
+} from "../src/adapters/discord-gateway";
 import { FakeDiscord, FakeRoutine } from "./support/fakes";
 
 const TOKEN = "connector-token";
@@ -64,7 +70,9 @@ describe("Discord tools", () => {
       "delete_thread",
       "list_channels",
       "list_forum_tags",
+      "read_dm",
       "read_messages",
+      "send_dm",
       "send_message",
       "set_thread_archived",
       "set_thread_tags",
@@ -152,6 +160,137 @@ describe("files", () => {
 
     expect(textOf(none)).toBe('The file "a.svg" must have content or content_base64, not both and not none.');
     expect(textOf(two)).toBe('The file "a.svg" must have content or content_base64, not both and not none.');
+  });
+});
+
+const BEN = "123456789012345678";
+const TENANT = "987654321098765432";
+
+function setupDm(allowed: string[] = [BEN]) {
+  const discord = new FakeDiscord();
+  const bridge = createBridge({
+    discord,
+    routine: new FakeRoutine(),
+    tasks: openTaskStore(":memory:"),
+    clock: () => new Date("2026-11-14T12:00:00Z"),
+    newTaskId: () => "task-1",
+    log: () => {},
+  });
+  const server = startMcpServer({
+    bridges: createBridges({ default: bridge }, { dmAllowedUserIds: allowed }),
+    token: TOKEN,
+    port: 0,
+  });
+  cleanups.push(() => server.stop());
+  return { discord, url: server.url };
+}
+
+describe("send_dm", () => {
+  test("DMs an allowlisted user, opens the channel, and returns the DM channel id and message ids", async () => {
+    const { discord, url } = setupDm();
+    const client = await connect(url);
+
+    const result = await client.callTool({
+      name: "send_dm",
+      arguments: { user_id: BEN, text: "Your 8am brief." },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe(`Sent. DM channel ID: dm-${BEN} Message IDs: 1000`);
+    expect(discord.createdDms).toEqual([BEN]);
+    expect(discord.sent).toEqual([{ channelId: `dm-${BEN}`, text: "Your 8am brief." }]);
+  });
+
+  test("attaches files, as send_message does", async () => {
+    const { discord, url } = setupDm();
+    const client = await connect(url);
+
+    const result = await client.callTool({
+      name: "send_dm",
+      arguments: {
+        user_id: BEN,
+        text: "Brief attached.",
+        files: [{ name: "brief.md", content: "# Wednesday" }],
+      },
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(discord.sent).toEqual([
+      { channelId: `dm-${BEN}`, text: "Brief attached.", files: [{ name: "brief.md", text: "# Wednesday" }] },
+    ]);
+  });
+
+  test("refuses when DM_ALLOWED_USER_IDS is not set, so the bot cannot DM tenants", async () => {
+    const { url } = setup();
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "send_dm", arguments: { user_id: BEN, text: "Hi" } });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("DM_ALLOWED_USER_IDS");
+  });
+
+  test("refuses a user ID that is not on the allowlist", async () => {
+    const { discord, url } = setupDm([BEN]);
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "send_dm", arguments: { user_id: TENANT, text: "Hi tenant" } });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain(TENANT);
+    expect(textOf(result)).toContain(BEN);
+    expect(discord.sent).toEqual([]);
+  });
+
+  test("refuses a name instead of a user ID", async () => {
+    const { discord, url } = setupDm();
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "send_dm", arguments: { user_id: "Ben", text: "Hi" } });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("user_id must be a Discord user ID");
+    expect(discord.sent).toEqual([]);
+  });
+
+  test("sends a clear error when Discord refuses the DM", async () => {
+    const { discord, url } = setupDm();
+    discord.createDm = async () => {
+      throw new Refusal(DM_REFUSED);
+    };
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "send_dm", arguments: { user_id: BEN, text: "Hi" } });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(DM_REFUSED);
+  });
+});
+
+describe("read_dm", () => {
+  test("reads the DM channel with an allowlisted user and returns the channel id", async () => {
+    const { discord, url } = setupDm();
+    discord.history.set(`dm-${BEN}`, [
+      { id: "m1", authorId: BEN, authorName: "Ben", text: "got it", sentAt: new Date("2026-12-09T08:01:00Z") },
+    ]);
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "read_dm", arguments: { user_id: BEN, limit: 10 } });
+
+    expect(JSON.parse(textOf(result))).toEqual({
+      dm_channel_id: `dm-${BEN}`,
+      messages: [{ id: "m1", author: { id: BEN, name: "Ben" }, text: "got it", sent_at: "2026-12-09T08:01:00.000Z" }],
+    });
+  });
+
+  test("refuses a user ID that is not on the allowlist", async () => {
+    const { url } = setupDm([BEN]);
+    const client = await connect(url);
+
+    const result = await client.callTool({ name: "read_dm", arguments: { user_id: TENANT } });
+
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain(TENANT);
   });
 });
 
@@ -447,12 +586,16 @@ describe("add_reaction and list_channels", () => {
 
   test("list_channels shows the channels where Grok Bot can act", async () => {
     const { discord, url } = setup();
-    discord.channels = [{ id: "c1", name: "general", guildName: "Team" }];
+    discord.channels = [
+      { id: "c1", name: "general", guildName: "Team", guildId: "g1", ownerId: "123456789012345678" },
+    ];
     const client = await connect(url);
 
     const result = await client.callTool({ name: "list_channels", arguments: {} });
 
-    expect(JSON.parse(textOf(result))).toEqual([{ id: "c1", name: "general", server: "Team", bots: ["default"] }]);
+    expect(JSON.parse(textOf(result))).toEqual([
+      { id: "c1", name: "general", server: "Team", bots: ["default"], server_id: "g1", owner_id: "123456789012345678" },
+    ]);
   });
 });
 

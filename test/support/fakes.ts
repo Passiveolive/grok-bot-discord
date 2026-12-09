@@ -32,10 +32,16 @@ export class FakeDiscord implements DiscordGateway {
   threadForum = new Map<string, string>();
   history = new Map<string, DiscordMessage[]>();
   channels: ChannelSummary[] = [];
+  createdDms: string[] = [];
   /** The messages that each message replies to, oldest first. */
   replyChains = new Map<string, DiscordMessage[]>();
   replyChainRequests: Array<{ channelId: string; messageId: string; limit: number }> = [];
   #nextId = 1000;
+
+  async createDm(userId: string) {
+    this.createdDms.push(userId);
+    return { channelId: `dm-${userId}` };
+  }
 
   async sendMessage(channelId: string, text: string, options?: SendOptions) {
     this.sent.push({

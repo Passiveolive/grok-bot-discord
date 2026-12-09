@@ -1,5 +1,5 @@
 import type { OriginMessage, Requester, Task } from "../domain/task";
-import type { Attachment, DiscordGateway, Routine, SendOptions, SendResult, TaskStore, ThreadTagInput } from "./ports";
+import type { Attachment, DiscordGateway, DmSendResult, Routine, SendOptions, SendResult, TaskStore, ThreadTagInput } from "./ports";
 
 export interface BridgeDependencies {
   discord: DiscordGateway;
@@ -137,9 +137,24 @@ export function createBridge(deps: BridgeDependencies) {
       return send(channelId, text, options);
     },
 
+    async sendDm(userId: string, text: string, options: { files?: Attachment[] } = {}): Promise<DmSendResult> {
+      const files = options.files ?? [];
+      requireContent(text, files);
+      const { channelId } = await deps.discord.createDm(userId);
+      const result = await send(channelId, text, { ...(files.length > 0 ? { files } : {}) });
+      return { ...result, channelId };
+    },
+
     async readMessages(channelId: string, options: { limit: number; before?: string }) {
       const limit = Math.min(Math.max(Math.trunc(options.limit), 1), MAX_MESSAGES_PER_READ);
       return deps.discord.readMessages(channelId, { ...options, limit });
+    },
+
+    async readDm(userId: string, options: { limit: number; before?: string }) {
+      const { channelId } = await deps.discord.createDm(userId);
+      const limit = Math.min(Math.max(Math.trunc(options.limit), 1), MAX_MESSAGES_PER_READ);
+      const messages = await deps.discord.readMessages(channelId, { ...options, limit });
+      return { channelId, messages };
     },
 
     async addReaction(channelId: string, messageId: string, emoji: string) {

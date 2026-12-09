@@ -61,5 +61,5 @@ A Task that a bot of this application gives to a different bot of this applicati
 _Avoid_: hop, loop, round
 
 **Discord tools**:
-The actions that the Bridge gives to Grok Bot: read messages, send messages, answer a Task, add reactions, delete messages, delete threads, archive threads, and set forum tags.
+The actions that the Bridge gives to Grok Bot: read messages, send messages, send a direct message to an allowlisted user, answer a Task, add reactions, delete messages, delete threads, archive threads, and set forum tags.
 _Avoid_: commands, functions, capabilities
